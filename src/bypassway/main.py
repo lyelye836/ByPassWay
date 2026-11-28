@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import threading
 from typing import Callable
 
 import webview
 
 from bypassway.bridge import Bridge
 from bypassway.config import ConfigStore
+from bypassway.routes import DnsRefreshWorker, RouteManager
 
 
 def _icon_path() -> Path | None:
@@ -20,9 +22,16 @@ def _ui_index_path() -> Path:
     return Path(__file__).resolve().parent / "ui" / "index.html"
 
 
-def run(on_ready: Callable[[webview.Window], None] | None = None) -> None:
+def run(
+    on_ready: Callable[[webview.Window], None] | None = None,
+    *,
+    sync_on_start: bool = True,
+) -> None:
     store = ConfigStore()
-    bridge = Bridge(store)
+    routes = RouteManager(store)
+    dns_worker = DnsRefreshWorker(store, routes)
+    bridge = Bridge(store, routes=routes, dns_worker=dns_worker)
+
     theme = store.snapshot()["theme"]
     bg_color = "#1f2023" if theme == "dark" else "#f3f4f6"
 
@@ -37,15 +46,29 @@ def run(on_ready: Callable[[webview.Window], None] | None = None) -> None:
     )
     bridge.attach_window(window)
 
+    def startup(win: webview.Window) -> None:
+        if sync_on_start:
+            threading.Thread(
+                target=lambda: routes.sync_sites(store.snapshot()["sites"], force_resolve=True),
+                name="BypassWayInitialSync",
+                daemon=True,
+            ).start()
+            dns_worker.start()
+        if on_ready is not None:
+            on_ready(win)
+
     icon = _icon_path()
-    start_kwargs: dict[str, object] = {}
+    start_kwargs: dict[str, object] = {
+        "func": startup,
+        "args": (window,),
+    }
     if icon is not None:
         start_kwargs["icon"] = str(icon)
-    if on_ready is not None:
-        start_kwargs["func"] = on_ready
-        start_kwargs["args"] = (window,)
 
-    webview.start(**start_kwargs)
+    try:
+        webview.start(**start_kwargs)
+    finally:
+        bridge.shutdown()
 
 
 def main() -> None:

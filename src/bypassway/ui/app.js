@@ -40,6 +40,7 @@ const ui = {
       adapter: "—",
       local_ip: "—",
       vpn: "—",
+      is_admin: false,
     },
   },
 };
@@ -116,15 +117,20 @@ function sitesListMarkup() {
     return `<div class="empty">${ui.state.sites.length ? "Ничего не найдено" : "Список пуст. Добавьте первый сайт."}</div>`;
   }
   return rows
-    .map(
-      (s) =>
+    .map((s) => {
+      const st = s.status || {};
+      const statusClass = st.state === "active" || st.state === "warn" || st.state === "error" ? `st-${st.state}` : "";
+      const ipsTitle = Array.isArray(st.ips) && st.ips.length ? st.ips.join(", ") : "";
+      const sub = st.text ? `<small class="${statusClass}" title="${esc(ipsTitle)}">${esc(st.text)}</small>` : "";
+      return (
         `<div class="row ${s.enabled ? "" : "off"}">` +
-        `<div class="nm"><b>${esc(s.domain)}</b></div>` +
+        `<div class="nm"><b>${esc(s.domain)}</b>${sub}</div>` +
         routeBtn(s.route, `data-site-route="${esc(s.domain)}"`) +
         sw(s.enabled, `data-site-toggle="${esc(s.domain)}"`) +
         `<button class="ib" type="button" data-site-del="${esc(s.domain)}" title="Удалить">${ic("trash")}</button>` +
         "</div>"
-    )
+      );
+    })
     .join("");
 }
 
@@ -202,12 +208,13 @@ function renderSettingsView() {
       .map((m) => `<option value="${m}" ${m === s.dns.interval_minutes ? "selected" : ""}>${m} мин</option>`)
       .join("")}</select></div>` +
     `<div class="kv"><span></span><button class="btn" type="button" data-act="dnsNow">Обновить сейчас</button></div></div>` +
-    `<div class="sec"><h2>Сетевое подключение</h2>` +
+    `<div class="sec"><div class="sec-head"><h2>Сетевое подключение</h2><button class="btn sm" type="button" data-act="refreshNet">Обновить</button></div>` +
     [
       ["Физический шлюз", net.gateway || "—"],
       ["Физический адаптер", net.adapter || "—"],
       ["Локальный IP", net.local_ip || "—"],
       ["VPN-интерфейс", net.vpn || "—"],
+      ["Права администратора", net.is_admin ? "Да" : "Нет (нужен запуск от администратора)"],
     ]
       .map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`)
       .join("") +
@@ -422,9 +429,23 @@ const ACTIONS = {
   },
 
   async dnsNow() {
-    const res = await callApi("refresh_dns_now");
-    render();
-    toast(res.message || "DNS проверен");
+    try {
+      const res = await callApi("refresh_dns_now");
+      render();
+      toast(res.message || "DNS проверен");
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  async refreshNet() {
+    try {
+      await callApi("refresh_network");
+      render();
+      toast("Сведения о сети обновлены");
+    } catch (e) {
+      toast(e.message);
+    }
   },
 
   async clearLogs() {
@@ -490,6 +511,14 @@ document.addEventListener("click", async (e) => {
     ui.tab = d.nav;
     ui.query = "";
     render();
+    if (d.nav === "settings") {
+      try {
+        await callApi("refresh_network");
+        if (ui.tab === "settings") render();
+      } catch (err) {
+        toast(err.message);
+      }
+    }
     return;
   }
   if (d.act && ACTIONS[d.act]) {

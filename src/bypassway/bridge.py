@@ -6,28 +6,44 @@ from typing import Any, Callable
 
 from bypassway import __version__
 from bypassway.config import RECOMMENDED_SITES, ConfigStore
+from bypassway.routes import DnsRefreshWorker, RouteManager, is_admin
 
 
 class Bridge:
     """JavaScript API bridge exposed to pywebview."""
 
-    def __init__(self, store: ConfigStore) -> None:
+    def __init__(
+        self,
+        store: ConfigStore,
+        routes: RouteManager | None = None,
+        dns_worker: DnsRefreshWorker | None = None,
+    ) -> None:
         self._store = store
+        self._routes = routes or RouteManager(store)
+        self._dns_worker = dns_worker
         self._window: Any = None
 
     def attach_window(self, window: Any) -> None:
         self._window = window
 
-    def _state_payload(self) -> dict[str, Any]:
+    def _state_payload(self, *, refresh_network: bool = False) -> dict[str, Any]:
         state = self._store.snapshot()
+        snap = self._routes.refresh_snapshot() if refresh_network else self._routes.last_snapshot()
+        statuses = self._routes.site_statuses()
+        for site in state["sites"]:
+            st = statuses.get(site["domain"])
+            if st is not None:
+                site["status"] = st
+
         state["version"] = __version__
         state["data_dir"] = str(self._store.data_dir)
         state["recommended"] = RECOMMENDED_SITES
         state["network"] = {
-            "gateway": "—",
-            "adapter": "—",
-            "local_ip": "—",
-            "vpn": "—",
+            "gateway": snap.gateway or (snap.error or "Не найден"),
+            "adapter": snap.adapter_name or "—",
+            "local_ip": snap.local_ip or "—",
+            "vpn": snap.vpn_status,
+            "is_admin": is_admin(),
         }
         return state
 
@@ -38,8 +54,18 @@ class Bridge:
         except (ValueError, KeyError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 
+    def _sync_sites_now(self, *, force_resolve: bool = False) -> dict[str, object]:
+        return self._routes.sync_sites(self._store.snapshot()["sites"], force_resolve=force_resolve)
+
     def get_state(self) -> dict[str, Any]:
-        return self._handle(lambda: {"state": self._state_payload()})
+        return self._handle(lambda: {"state": self._state_payload(refresh_network=True)})
+
+    def refresh_network(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._sync_sites_now(force_resolve=False)
+            return {"state": self._state_payload(refresh_network=False)}
+
+        return self._handle(action)
 
     def set_theme(self, theme: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -53,6 +79,7 @@ class Bridge:
             _, added = self._store.add_sites([domain], route)
             if not added:
                 raise ValueError("Этот сайт уже есть в списке")
+            self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload(), "added": added}
 
         return self._handle(action)
@@ -60,6 +87,8 @@ class Bridge:
     def add_recommended_sites(self, domains: list[str]) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             _, added = self._store.add_sites(domains, "direct")
+            if added:
+                self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload(), "added": added}
 
         return self._handle(action)
@@ -67,6 +96,7 @@ class Bridge:
     def toggle_site(self, domain: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.toggle_site(domain)
+            self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
@@ -74,6 +104,7 @@ class Bridge:
     def set_site_route(self, domain: str, route: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_site_route(domain, route)
+            self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
@@ -81,6 +112,7 @@ class Bridge:
     def remove_site(self, domain: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.remove_site(domain)
+            self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
@@ -151,16 +183,26 @@ class Bridge:
     def set_dns_settings(self, enabled: bool, interval_minutes: int) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_dns_settings(enabled, int(interval_minutes))
+            if self._dns_worker is not None:
+                self._dns_worker.notify_settings_changed()
             return {"state": self._state_payload()}
 
         return self._handle(action)
 
     def refresh_dns_now(self) -> dict[str, Any]:
-        return {
-            "ok": True,
-            "state": self._state_payload(),
-            "message": "Обновление DNS будет доступно на следующем этапе",
-        }
+        def action() -> dict[str, Any]:
+            summary = self._sync_sites_now(force_resolve=True)
+            resolved = summary["resolved"]
+            added = summary["added"]
+            removed = summary["removed"]
+            if resolved == 0 and removed == 0:
+                msg = "Нет активных прямых сайтов для обновления"
+            else:
+                msg = f"DNS проверен (сайтов: {resolved}, +маршрутов: {added}, -маршрутов: {removed})"
+                self._store.append_log("action", msg)
+            return {"state": self._state_payload(), "message": msg}
+
+        return self._handle(action)
 
     def set_close_action(self, action_name: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -211,7 +253,13 @@ class Bridge:
 
         return self._handle(action)
 
+    def shutdown(self) -> None:
+        if self._dns_worker is not None:
+            self._dns_worker.stop()
+        self._routes.cleanup()
+
     def request_quit(self) -> dict[str, Any]:
+        self.shutdown()
         if self._window is not None:
             self._window.destroy()
         return {"ok": True}

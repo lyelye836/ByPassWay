@@ -299,6 +299,36 @@ h2 {
   font-size: 12px;
 }
 
+.nm small.st-active {
+  color: var(--ok);
+}
+
+.nm small.st-warn {
+  color: var(--warn);
+}
+
+.nm small.st-error {
+  color: var(--err);
+}
+
+.sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.sec-head h2 {
+  margin-bottom: 0;
+}
+
+.btn.sm {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
 .off .nm, .off .route {
   opacity: .45;
 }
