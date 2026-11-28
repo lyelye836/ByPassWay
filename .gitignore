@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Build and packaging
+build/
+dist/
+dist-*/
+
+# Testing and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local settings, secrets, logs, and HTML drafts
+.env
+.env.*
+config.json
+*.log
+*.tmp
+*.bak
+/*.html
+
+# IDE, OS, and assistant workspace files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+.gemini/
+.agent/
+.claude/
+.t3/
