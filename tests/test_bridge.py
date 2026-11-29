@@ -83,6 +83,8 @@ def _make_bridge(tmp_path: Path) -> Bridge:
         routes=routes,
         packet_engine=packet_engine,
         process_lister=lambda: sample_procs,
+        autostart_setter=lambda enabled: None,
+        autostart_checker=lambda: store.snapshot()["autostart"],
     )
 
 
@@ -146,3 +148,34 @@ def test_bridge_app_lifecycle(tmp_path: Path) -> None:
     assert res["ok"] is True
     assert res["state"]["apps"] == []
     bridge.shutdown()
+
+
+def test_bridge_autostart_failure_preserves_config(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=(),
+        vpn_status="Не обнаружен",
+        routes=(),
+    )
+    routes = RouteManager(store, backend=_FakeRouteBackend(snap))
+
+    def fail_autostart(enabled: bool) -> None:
+        raise PermissionError("Требуются права администратора")
+
+    bridge = Bridge(
+        store,
+        routes=routes,
+        packet_engine=PacketEngine(store, divert_factory=lambda *a, **kw: _FakeDivert()),
+        autostart_setter=fail_autostart,
+        autostart_checker=lambda: False,
+    )
+    res = bridge.set_autostart(True)
+    assert res["ok"] is False
+    assert "администратора" in res["error"]
+    assert store.snapshot()["autostart"] is False

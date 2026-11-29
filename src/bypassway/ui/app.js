@@ -221,6 +221,9 @@ function renderSettingsView() {
     ]
       .map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`)
       .join("") +
+    (net.is_admin
+      ? ""
+      : `<div class="kv"><span></span><button class="btn" type="button" data-act="elevate">Перезапустить от администратора</button></div>`) +
     `</div>` +
     `<div class="sec"><h2>Поведение</h2>` +
     `<div class="kv"><span>При закрытии окна</span><span class="seg">${closeModes
@@ -460,6 +463,19 @@ const ACTIONS = {
     }
   },
 
+  async elevate() {
+    try {
+      await callApi("relaunch_as_admin");
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  async hideToTray() {
+    closeModal();
+    await callApi("hide_to_tray");
+  },
+
   async clearLogs() {
     await callApi("clear_logs", ui.logTab);
     render();
@@ -634,6 +650,25 @@ async function init() {
 $("#modal").addEventListener("close", () => {
   $("#modal").innerHTML = "";
 });
+
+window.syncFromBackend = async () => {
+  if ($("#modal").open) return;
+  try {
+    await callApi("get_state");
+    render();
+  } catch (_) {}
+};
+
+window.onWindowCloseRequested = () => {
+  openModal(
+    "Закрыть BypassWay?",
+    "При завершении работы правила для сайтов и приложений перестанут действовать.",
+    "",
+    CANCEL_BTN +
+      '<button class="btn" type="button" data-act="hideToTray">Свернуть в трей</button>' +
+      '<button class="btn pri" type="button" data-act="doQuit">Выйти</button>'
+  );
+};
 
 if (api()) {
   init();

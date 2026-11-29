@@ -8,7 +8,8 @@ from bypassway import __version__
 from bypassway.config import RECOMMENDED_SITES, ConfigStore
 from bypassway.packet_engine import PacketEngine
 from bypassway.processes import RunningProgram, list_running_programs
-from bypassway.routes import DnsRefreshWorker, RouteManager, is_admin
+from bypassway.routes import DnsRefreshWorker, RouteManager
+from bypassway.system import is_admin, is_autostart_enabled, set_autostart
 
 
 class Bridge:
@@ -21,16 +22,44 @@ class Bridge:
         dns_worker: DnsRefreshWorker | None = None,
         packet_engine: PacketEngine | None = None,
         process_lister: Callable[[], list[RunningProgram]] | None = None,
+        autostart_setter: Callable[[bool], None] | None = None,
+        autostart_checker: Callable[[], bool] | None = None,
     ) -> None:
         self._store = store
         self._routes = routes or RouteManager(store)
         self._dns_worker = dns_worker
         self._packet_engine = packet_engine or PacketEngine(store)
         self._process_lister = process_lister or list_running_programs
+        self._autostart_setter = autostart_setter or set_autostart
+        self._autostart_checker = autostart_checker or is_autostart_enabled
+
         self._window: Any = None
+        self._on_show_main: Callable[[], None] | None = None
+        self._on_hide_main: Callable[[], None] | None = None
+        self._on_hide_tray: Callable[[], None] | None = None
+        self._on_quit: Callable[[], None] | None = None
+        self._on_relaunch_admin: Callable[[], bool] | None = None
+        self._on_state_changed: Callable[[dict[str, Any]], None] | None = None
 
     def attach_window(self, window: Any) -> None:
         self._window = window
+
+    def attach_callbacks(
+        self,
+        *,
+        on_show_main: Callable[[], None] | None = None,
+        on_hide_main: Callable[[], None] | None = None,
+        on_hide_tray: Callable[[], None] | None = None,
+        on_quit: Callable[[], None] | None = None,
+        on_relaunch_admin: Callable[[], bool] | None = None,
+        on_state_changed: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self._on_show_main = on_show_main
+        self._on_hide_main = on_hide_main
+        self._on_hide_tray = on_hide_tray
+        self._on_quit = on_quit
+        self._on_relaunch_admin = on_relaunch_admin
+        self._on_state_changed = on_state_changed
 
     def _state_payload(self, *, refresh_network: bool = False) -> dict[str, Any]:
         state = self._store.snapshot()
@@ -49,6 +78,11 @@ class Bridge:
             if st is not None:
                 app["status"] = st
 
+        try:
+            state["autostart"] = bool(self._autostart_checker())
+        except OSError:
+            pass
+
         state["version"] = __version__
         state["data_dir"] = str(self._store.data_dir)
         state["recommended"] = RECOMMENDED_SITES
@@ -61,11 +95,17 @@ class Bridge:
         }
         return state
 
-    def _handle(self, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    def _emit_state_changed(self, state: dict[str, Any]) -> None:
+        if self._on_state_changed is not None:
+            self._on_state_changed(state)
+
+    def _handle(self, action: Callable[[], dict[str, Any]], *, notify: bool = False) -> dict[str, Any]:
         try:
             payload = action()
+            if notify and "state" in payload:
+                self._emit_state_changed(payload["state"])
             return {"ok": True, **payload}
-        except (ValueError, KeyError, OSError) as exc:
+        except (ValueError, KeyError, PermissionError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def _sync_sites_now(self, *, force_resolve: bool = False) -> dict[str, object]:
@@ -84,14 +124,14 @@ class Bridge:
             self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload(refresh_network=False)}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def set_theme(self, theme: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_theme(theme)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def add_site(self, domain: str, route: str = "direct") -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -101,7 +141,7 @@ class Bridge:
             self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload(), "added": added}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def add_recommended_sites(self, domains: list[str]) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -110,7 +150,7 @@ class Bridge:
                 self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload(), "added": added}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def toggle_site(self, domain: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -118,7 +158,7 @@ class Bridge:
             self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def set_site_route(self, domain: str, route: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -126,7 +166,7 @@ class Bridge:
             self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def remove_site(self, domain: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -134,7 +174,7 @@ class Bridge:
             self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def pick_executable(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -161,7 +201,7 @@ class Bridge:
             self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def add_apps_batch(self, paths: list[str]) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -176,7 +216,7 @@ class Bridge:
                 self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload(), "added": added}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def toggle_app(self, app_path: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -184,7 +224,7 @@ class Bridge:
             self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def set_app_route(self, app_path: str, route: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -192,7 +232,7 @@ class Bridge:
             self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def remove_app(self, app_path: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -200,7 +240,7 @@ class Bridge:
             self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def list_running_processes(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -228,7 +268,7 @@ class Bridge:
                 self._dns_worker.notify_settings_changed()
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def refresh_dns_now(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -243,7 +283,7 @@ class Bridge:
                 self._store.append_log("action", msg)
             return {"state": self._state_payload(), "message": msg}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def set_close_action(self, action_name: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -254,10 +294,13 @@ class Bridge:
 
     def set_autostart(self, enabled: bool) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            self._store.set_autostart(enabled)
+            self._autostart_setter(bool(enabled))
+            self._store.set_autostart(bool(enabled))
+            label = "включён" if enabled else "отключён"
+            self._store.append_log("action", f"Автозапуск с Windows {label}")
             return {"state": self._state_payload()}
 
-        return self._handle(action)
+        return self._handle(action, notify=True)
 
     def clear_logs(self, level: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -294,6 +337,37 @@ class Bridge:
 
         return self._handle(action)
 
+    def show_main_window(self) -> dict[str, Any]:
+        if self._on_hide_tray is not None:
+            self._on_hide_tray()
+        if self._on_show_main is not None:
+            self._on_show_main()
+        elif self._window is not None:
+            self._window.show()
+        return {"ok": True}
+
+    def hide_to_tray(self) -> dict[str, Any]:
+        if self._on_hide_main is not None:
+            self._on_hide_main()
+        elif self._window is not None:
+            self._window.hide()
+        return {"ok": True}
+
+    def hide_tray_popup(self) -> dict[str, Any]:
+        if self._on_hide_tray is not None:
+            self._on_hide_tray()
+        return {"ok": True}
+
+    def relaunch_as_admin(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            if self._on_relaunch_admin is None:
+                raise OSError("Перезапуск с правами администратора недоступен")
+            if not self._on_relaunch_admin():
+                raise PermissionError("Запуск от имени администратора отменён")
+            return {}
+
+        return self._handle(action)
+
     def shutdown(self) -> None:
         if self._dns_worker is not None:
             self._dns_worker.stop()
@@ -301,6 +375,9 @@ class Bridge:
         self._routes.cleanup()
 
     def request_quit(self) -> dict[str, Any]:
+        if self._on_quit is not None:
+            self._on_quit()
+            return {"ok": True}
         self.shutdown()
         if self._window is not None:
             self._window.destroy()

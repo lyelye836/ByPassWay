@@ -13,6 +13,7 @@ from bypassway.network import (
     read_windows_snapshot,
     resolve_ipv4,
 )
+from bypassway.system import is_admin
 
 BYPASSWAY_METRIC = 55
 _MIB_IPPROTO_NETMGMT = 3
@@ -42,13 +43,6 @@ class RouteBackend(Protocol):
         gateway: str,
         metric: int = BYPASSWAY_METRIC,
     ) -> None: ...
-
-
-def is_admin() -> bool:
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except AttributeError:
-        return False
 
 
 def _fill_ipv4_row(

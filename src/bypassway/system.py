@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import getpass
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+from typing import Callable
+import xml.etree.ElementTree as ET
+
+TASK_NAME = "BypassWay"
+_MUTEX_NAME = "Local\\BypassWaySingleInstance"
+_SHOW_EVENT_NAME = "Local\\BypassWayShowWindow"
+_ERROR_ALREADY_EXISTS = 183
+_EVENT_MODIFY_STATE = 0x0002
+_WAIT_OBJECT_0 = 0x00000000
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except AttributeError:
+        return False
+
+
+def build_launch_command(
+    *,
+    extra_args: list[str] | None = None,
+    frozen: bool | None = None,
+    executable: str | None = None,
+    workdir: Path | None = None,
+    prefer_windowless: bool = False,
+) -> tuple[str, str, str]:
+    is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    exe_path = Path(executable or sys.executable).resolve()
+    args = list(extra_args or [])
+
+    if is_frozen:
+        cwd = str(workdir or exe_path.parent)
+        return str(exe_path), subprocess.list2cmdline(args), cwd
+
+    if prefer_windowless and exe_path.name.lower() == "python.exe":
+        candidate = exe_path.with_name("pythonw.exe")
+        if candidate.is_file():
+            exe_path = candidate
+
+    cwd = str(workdir or Path.cwd())
+    full_args = ["-m", "bypassway.main", *args]
+    return str(exe_path), subprocess.list2cmdline(full_args), cwd
+
+
+def relaunch_as_admin(extra_args: list[str] | None = None) -> bool:
+    exe, params, cwd = build_launch_command(extra_args=extra_args)
+    try:
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, cwd, 1)
+    except AttributeError:
+        return False
+    return int(rc) > 32
+
+
+class SingleInstanceGuard:
+    """Prevent duplicate BypassWay instances and wake the active window on relaunch."""
+
+    def __init__(self, mutex_name: str = _MUTEX_NAME, event_name: str = _SHOW_EVENT_NAME) -> None:
+        self._mutex_name = mutex_name
+        self._event_name = event_name
+        self._mutex: int | None = None
+        self._event: int | None = None
+        self._stop = False
+        self._thread: threading.Thread | None = None
+
+    def acquire(self) -> bool:
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        except (AttributeError, OSError):
+            return True
+
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateEventW.restype = wintypes.HANDLE
+        kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.OpenEventW.restype = wintypes.HANDLE
+        kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+        kernel32.SetEvent.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        ctypes.set_last_error(0)
+        mutex = kernel32.CreateMutexW(None, False, self._mutex_name)
+        err = ctypes.get_last_error()
+        if not mutex:
+            return True
+
+        if err == _ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(mutex)
+            ev = kernel32.OpenEventW(_EVENT_MODIFY_STATE, False, self._event_name)
+            if ev:
+                kernel32.SetEvent(ev)
+                kernel32.CloseHandle(ev)
+            return False
+
+        self._mutex = int(mutex)
+        ev = kernel32.CreateEventW(None, False, False, self._event_name)
+        if ev:
+            self._event = int(ev)
+        return True
+
+    def listen_for_activate(self, callback: Callable[[], None]) -> None:
+        if not self._event:
+            return
+        self._stop = False
+
+        def wait_loop() -> None:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            kernel32.WaitForSingleObject.restype = wintypes.DWORD
+            while not self._stop and self._event:
+                res = kernel32.WaitForSingleObject(self._event, 500)
+                if self._stop:
+                    return
+                if res == _WAIT_OBJECT_0:
+                    callback()
+
+        self._thread = threading.Thread(target=wait_loop, name="BypassWayActivateListener", daemon=True)
+        self._thread.start()
+
+    def release(self) -> None:
+        self._stop = True
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        except (AttributeError, OSError):
+            return
+
+        if self._event:
+            kernel32.SetEvent(self._event)
+        if self._thread is not None and self._thread is not threading.current_thread():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+        if self._event:
+            kernel32.CloseHandle(self._event)
+            self._event = None
+        if self._mutex:
+            kernel32.CloseHandle(self._mutex)
+            self._mutex = None
+
+
+def build_autostart_task_xml(
+    command: str,
+    arguments: str,
+    workdir: str,
+    *,
+    user_id: str | None = None,
+) -> str:
+    account = user_id or f"{os.environ.get('USERDOMAIN', '')}\\{getpass.getuser()}".lstrip("\\")
+    ns = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+    ET.register_namespace("", ns)
+    root = ET.Element(f"{{{ns}}}Task", version="1.2")
+
+    reg = ET.SubElement(root, f"{{{ns}}}RegistrationInfo")
+    ET.SubElement(reg, f"{{{ns}}}Description").text = "Start BypassWay on Windows sign-in"
+
+    triggers = ET.SubElement(root, f"{{{ns}}}Triggers")
+    logon = ET.SubElement(triggers, f"{{{ns}}}LogonTrigger")
+    ET.SubElement(logon, f"{{{ns}}}Enabled").text = "true"
+    ET.SubElement(logon, f"{{{ns}}}UserId").text = account
+
+    principals = ET.SubElement(root, f"{{{ns}}}Principals")
+    principal = ET.SubElement(principals, f"{{{ns}}}Principal", id="Author")
+    ET.SubElement(principal, f"{{{ns}}}UserId").text = account
+    ET.SubElement(principal, f"{{{ns}}}LogonType").text = "InteractiveToken"
+    ET.SubElement(principal, f"{{{ns}}}RunLevel").text = "HighestAvailable"
+
+    settings = ET.SubElement(root, f"{{{ns}}}Settings")
+    ET.SubElement(settings, f"{{{ns}}}MultipleInstancesPolicy").text = "IgnoreNew"
+    ET.SubElement(settings, f"{{{ns}}}DisallowStartIfOnBatteries").text = "false"
+    ET.SubElement(settings, f"{{{ns}}}StopIfGoingOnBatteries").text = "false"
+    ET.SubElement(settings, f"{{{ns}}}ExecutionTimeLimit").text = "PT0S"
+    ET.SubElement(settings, f"{{{ns}}}Enabled").text = "true"
+
+    actions = ET.SubElement(root, f"{{{ns}}}Actions", Context="Author")
+    exec_el = ET.SubElement(actions, f"{{{ns}}}Exec")
+    ET.SubElement(exec_el, f"{{{ns}}}Command").text = command
+    if arguments:
+        ET.SubElement(exec_el, f"{{{ns}}}Arguments").text = arguments
+    if workdir:
+        ET.SubElement(exec_el, f"{{{ns}}}WorkingDirectory").text = workdir
+
+    xml_body = ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-16"?>\n' + xml_body
+
+
+def _run_schtasks(args: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["schtasks.exe", *args],
+        capture_output=True,
+        text=True,
+        encoding="oem",
+        errors="replace",
+        creationflags=_CREATE_NO_WINDOW,
+        timeout=timeout,
+    )
+
+
+def is_autostart_enabled(task_name: str = TASK_NAME) -> bool:
+    result = _run_schtasks(["/Query", "/TN", task_name], timeout=10)
+    return result.returncode == 0
+
+
+def set_autostart(enabled: bool, task_name: str = TASK_NAME) -> None:
+    if enabled:
+        command, arguments, workdir = build_launch_command(
+            extra_args=["--minimized"],
+            prefer_windowless=True,
+        )
+        xml_text = build_autostart_task_xml(command, arguments, workdir)
+        fd, tmp_name = tempfile.mkstemp(prefix="bypassway-task-", suffix=".xml")
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-16") as handle:
+                handle.write(xml_text)
+            result = _run_schtasks(["/Create", "/TN", task_name, "/XML", str(tmp_path), "/F"], timeout=15)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or "").strip()
+            if "access is denied" in err.lower() or "отказано в доступе" in err.lower() or not is_admin():
+                raise PermissionError("Для настройки автозапуска требуются права администратора")
+            raise OSError(err or "Не удалось создать задачу автозапуска")
+        return
+
+    result = _run_schtasks(["/Delete", "/TN", task_name, "/F"], timeout=15)
+    if result.returncode == 0:
+        return
+    err = (result.stderr or result.stdout or "").strip()
+    lower = err.lower()
+    if "cannot find" in lower or "не удается найти" in lower or "не существует" in lower:
+        return
+    if "access is denied" in lower or "отказано в доступе" in lower or not is_admin():
+        raise PermissionError("Для отключения автозапуска требуются права администратора")
+    raise OSError(err or "Не удалось удалить задачу автозапуска")
