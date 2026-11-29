@@ -1,27 +1,58 @@
 # BypassWay
 
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
+![Release](https://img.shields.io/github/v/release/lyelye625/ByPassWay?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+
+Раздельное туннелирование (split tunneling) для Windows с простым интерфейсом.
+
+- **Банки и госуслуги** — открываются с реальным IP без отключения VPN.
+- **Игры и локальные сервисы** — идут напрямую без лишнего пинга.
+- **Всё остальное** — продолжает работать через ваш VPN как обычно.
+
+![BypassWay UI](docs/screenshot.png)
+
+**[Скачать BypassWay для Windows](https://github.com/lyelye625/ByPassWay/releases/latest)** · [Быстрый старт](#быстрый-старт-готовый-exe) · [Возможности](#возможности) · [Совместимость с VPN](#совместимость-с-vpn) · [English](#english)
+
+---
+
 ## Русский
 
-Десктопная утилита для Windows, позволяющая направлять выбранные сайты и приложения напрямую через обычное интернет-подключение, пока VPN остаётся включённым.
+### Быстрый старт (готовый `.exe`)
+
+1. Скачайте `BypassWay.exe` (или архив с релизом) на странице [Releases](https://github.com/lyelye625/ByPassWay/releases/latest).
+2. Запустите файл и подтвердите запрос прав администратора (UAC) — они нужны для изменения системных маршрутов Windows и запуска драйвера WinDivert.
+3. Добавьте нужный сайт или приложение, включите переключатель — трафик пойдёт напрямую.
 
 ### Возможности
 
+- **Сайты и поддомены** — добавление доменов (включая кириллические), режим `*.домен`, автоматический поиск связанных доменов и встроенный список рекомендуемых сайтов.
+- **Приложения** — выбор `.exe` или из списка уже запущенных программ (с поиском по названию окна), перенаправление TCP/UDP-трафика в обход VPN и кнопка «Переподключить».
+- **Диагностика маршрута** — встроенная проверка DNS, фактического сетевого интерфейса/IP и открытых соединений для любого сайта.
+- **Системный трей и автозапуск** — сворачивание в трей с минимальным потреблением памяти и фоновый запуск при старте Windows (`--minimized`).
+- **Удобный интерфейс** — светлая и тёмная тема, поиск, а также журнал событий с фильтрацией и экспортом.
+
+<details>
+<summary>Как это работает под капотом (технические детали)</summary>
+
 - Десктопный интерфейс на базе `pywebview` (Microsoft Edge WebView2) со светлой и тёмной темой
 - Определение активного физического адаптера/шлюза, IPv4/IPv6 и VPN-интерфейса через Windows IP Helper API (`iphlpapi.dll`)
-- Управление правилами для сайтов: нормализация доменов (включая IDN), режим поддоменов (`*.домен` через `www.` + пассивный WinDivert DNS-сниффер), привязка и автоматический поиск связанных доменов (CNAME, переадресации HTTP, ресурсы страницы и CSP), объединённый DNS-резолв через шлюз и систему, добавление непостоянных маршрутов `/32` со сбросом существующих VPN TCP-соединений и безопасным откатом только своих маршрутов, отключение HTTP/3 QUIC (UDP:443) для прямых сайтов, встроенный список рекомендуемых сайтов
+- Правила для сайтов: нормализация доменов (включая IDN), режим поддоменов (`*.домен` через `www.` + пассивный WinDivert DNS-сниффер), привязка и автоматический поиск связанных доменов (CNAME, переадресации HTTP, ресурсы страницы и CSP), объединённый DNS-резолв через шлюз и систему, добавление непостоянных маршрутов `/32` со сбросом существующих VPN TCP-соединений и безопасным откатом только своих маршрутов, отключение HTTP/3 QUIC (UDP:443) для прямых сайтов
 - Фоновое автообновление DNS с учётом реального TTL записей и ручное обновление по кнопке
 - Диагностика маршрута для любого сайта: проверка системного и шлюзового DNS (IPv4/IPv6), фактический интерфейс/исходный IP, открытые TCP-соединения и обнаружение сторонних `/32` маршрутов
-- Управление правилами для приложений: выбор `.exe` или из списка запущенных программ (с группировкой процессов и поиском по окну), перенаправление TCP/UDP (включая фрагменты IPv4) через PyDivert / WinDivert с подсчётом перенаправленных пакетов, кнопка «Переподключить» и сброс VPN TCP-соединений при включении правила
-- Системный трей с контекстным меню («Открыть BypassWay», «Обновить DNS», «Выйти»), фоновым запуском `--minimized` для автозапуска и минимальным потреблением ресурсов в свёрнутом режиме (приостановка WebView2 `TrySuspendAsync` и сжатие рабочей памяти)
+- Правила для приложений: выбор `.exe` или из списка запущенных программ (с группировкой процессов и поиском по окну), перенаправление TCP/UDP (включая фрагменты IPv4) через PyDivert / WinDivert с подсчётом перенаправленных пакетов и сбросом VPN TCP-соединений при включении правила
+- Системный трей с контекстным меню («Открыть BypassWay», «Обновить DNS», «Выйти»), фоновым запуском `--minimized` и приостановкой WebView2 (`TrySuspendAsync`) со сжатием рабочей памяти в свёрнутом режиме
 - Запрос прав администратора (UAC) при старте, защита от повторного запуска с поднятием открытого окна, выбор поведения при закрытии окна и автозапуск через Планировщик заданий Windows
 - Журнал событий с фильтрацией (`Действия`, `Предупреждения`, `Ошибки`) и экспортом через системный диалог сохранения
 - Атомарное хранение настроек в `%LOCALAPPDATA%\BypassWay\config.json`
 
+</details>
+
 ### Требования
 
 - Windows 10 или Windows 11 с Microsoft Edge WebView2 Runtime
-- Python 3.11 или новее (для запуска из исходников и сборки)
-- Права администратора требуются для изменения системных маршрутов Windows, запуска драйвера WinDivert и настройки автозапуска
+- Права администратора (для управления маршрутами Windows, драйвером WinDivert и автозапуском)
+- Python 3.11+ *(только при запуске из исходников или сборке)*
 
 ### Совместимость с VPN
 
@@ -30,7 +61,9 @@
 - **Ограничения:** браузерные расширения-VPN и клиенты в режиме только системного HTTP/SOCKS5-прокси (без TUN-адаптера) не перенаправляются на уровне маршрутов или WinDivert.
 - **Проверено на практике:** тестирование проводилось на VPN **hidemy.name** — всё успешно работало.
 
-### Запуск из исходников
+### Для разработчиков
+
+**Запуск из исходников:**
 
 ```powershell
 git clone https://github.com/lyelye625/ByPassWay.git
@@ -41,26 +74,27 @@ pip install -e ".[dev]"
 python -m bypassway.main
 ```
 
-Дополнительные ключи запуска: `--no-elevate` (запуск без UAC-запроса), `--minimized` (старт сразу в системный трей).
+Дополнительные ключи запуска: `--no-elevate` (без UAC-запроса), `--minimized` (старт сразу в трей).
 
-### Сборка `.exe`
+**Сборка `.exe` и запуск тестов:**
 
 ```powershell
+# Сборка portable (--onedir) и single-file (--onefile) в dist/
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
-```
 
-Скрипт соберёт в `dist/` переносимую (`portable`, `--onedir`) и однофайловую (`single-file`, `--onefile`) сборки вместе с драйвером WinDivert и текстами лицензий. Для переносимой версии можно передать `-Target Portable`.
+# Только portable-сборка
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Target Portable
 
-### Запуск тестов
-
-```powershell
+# Модульные тесты
 pytest -v
 ```
 
-### Структура проекта
+<details>
+<summary>Структура проекта</summary>
 
 ```text
 ├── assets/                   # Иконки приложения (.ico / .png)
+├── docs/                     # Скриншоты и материалы для документации
 ├── scripts/
 │   └── build.ps1             # Сборка сборок Windows через PyInstaller
 ├── src/bypassway/
@@ -85,6 +119,8 @@ pytest -v
 └── pyproject.toml
 ```
 
+</details>
+
 ### Лицензия
 
 Распространяется по лицензии [MIT](LICENSE). Информация о сторонних библиотеках (включая PyDivert / WinDivert под LGPL-3.0 и psutil под BSD-3-Clause) приведена в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
@@ -93,13 +129,34 @@ pytest -v
 
 ## English
 
-Desktop utility for Windows to route selected websites and applications directly through your regular internet connection while a VPN remains active.
+Split tunneling for Windows with a clean desktop interface.
+
+- **Banking & local services** — open directly with your real IP without turning off your VPN.
+- **Games & regional apps** — route directly with no extra VPN latency.
+- **Everything else** — keeps going through your VPN as usual.
+
+**[Download BypassWay for Windows](https://github.com/lyelye625/ByPassWay/releases/latest)**
+
+### Quick Start (Standalone `.exe`)
+
+1. Download `BypassWay.exe` (or the release archive) from [Releases](https://github.com/lyelye625/ByPassWay/releases/latest).
+2. Run the file and accept the administrator prompt (UAC) — required to manage Windows routes and load the WinDivert driver.
+3. Add a website or application and toggle it on — its traffic will go directly through your regular connection.
 
 ### Features
 
+- **Websites & subdomains** — domain rules (including IDN), `*.domain` mode, automatic discovery of related domains, and a built-in recommended sites list.
+- **Applications** — pick an `.exe` or a running app (with window title search), route TCP/UDP traffic outside the VPN, and reconnect active sessions in one click.
+- **Route diagnostics** — built-in check for DNS, active network interface/source IP, and open TCP connections for any site.
+- **System tray & autostart** — minimize to tray with low idle memory usage and silent startup (`--minimized`).
+- **Clean UI** — light and dark themes, search, and a filterable activity log with file export.
+
+<details>
+<summary>How it works under the hood (technical details)</summary>
+
 - Desktop window powered by `pywebview` (Microsoft Edge WebView2) with light and dark themes
 - Active physical adapter/gateway, IPv4/IPv6, and VPN interface detection via the Windows IP Helper API (`iphlpapi.dll`)
-- Websites rule management: domain normalization (including IDN), subdomain mode (`*.domain` via `www.` + passive WinDivert DNS sniffer), linked domains management and related-domain discovery (CNAME, HTTP redirects, page assets, CSP), merged gateway + system DNS resolution, non-persistent `/32` host routes with reset of existing VPN TCP sockets and safe rollback of owned routes only, optional HTTP/3 QUIC (UDP:443) fallback for direct sites, and a built-in recommended sites list
+- Websites rule management: domain normalization (including IDN), subdomain mode (`*.domain` via `www.` + passive WinDivert DNS sniffer), linked domains management and related-domain discovery (CNAME, HTTP redirects, page assets, CSP), merged gateway + system DNS resolution, non-persistent `/32` host routes with reset of existing VPN TCP sockets and safe rollback of owned routes only, and optional HTTP/3 QUIC (UDP:443) fallback for direct sites
 - Background DNS auto-refresh honoring real record TTL values and manual refresh trigger
 - Per-site route diagnostics: system vs. gateway DNS check (IPv4/IPv6), actual OS best interface/source IP probe, open TCP connections view, and detection of external `/32` host routes
 - Applications rule management: `.exe` picker or running applications picker (grouped by executable with window title search), TCP/UDP split tunneling (with IPv4 fragment tracking) via PyDivert / WinDivert, per-app routed packet counters, manual reconnect button, and reset of existing VPN TCP connections on activation
@@ -108,11 +165,13 @@ Desktop utility for Windows to route selected websites and applications directly
 - Activity log with level filtering (`action`, `warn`, `error`) and native file export
 - Atomic settings persistence in `%LOCALAPPDATA%\BypassWay\config.json`
 
+</details>
+
 ### Requirements
 
 - Windows 10 or Windows 11 with Microsoft Edge WebView2 Runtime
-- Python 3.11 or newer (for running from source and building)
-- Administrator privileges are required to modify Windows routing table entries, load the WinDivert driver, and manage Task Scheduler autostart
+- Administrator privileges (to modify Windows routing table entries, load the WinDivert driver, and manage Task Scheduler autostart)
+- Python 3.11+ *(only when running from source or building)*
 
 ### VPN Compatibility
 
@@ -121,7 +180,9 @@ Desktop utility for Windows to route selected websites and applications directly
 - **Limitations:** browser VPN extensions and proxy-only clients (system HTTP/SOCKS5 proxy without a TUN adapter) cannot be bypassed via host routes or WinDivert.
 - **Tested on:** tested with **hidemy.name** VPN — everything worked successfully.
 
-### Getting Started
+### For Developers
+
+**Running from source:**
 
 ```powershell
 git clone https://github.com/lyelye625/ByPassWay.git
@@ -134,24 +195,25 @@ python -m bypassway.main
 
 Optional launch flags: `--no-elevate` (skip automatic UAC prompt), `--minimized` (start hidden in the system tray).
 
-### Building Standalone `.exe`
+**Building standalone `.exe` & running tests:**
 
 ```powershell
+# Build portable (--onedir) and single-file (--onefile) archives inside dist/
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
-```
 
-This creates portable (`--onedir`) and single-file (`--onefile`) archives inside `dist/`, bundling the WinDivert driver and license notices. Pass `-Target Portable` to build only the portable package.
+# Build portable package only
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1 -Target Portable
 
-### Running Tests
-
-```powershell
+# Unit tests
 pytest -v
 ```
 
-### Project Structure
+<details>
+<summary>Project Structure</summary>
 
 ```text
 ├── assets/                   # Application icons (.ico / .png)
+├── docs/                     # Documentation screenshots and assets
 ├── scripts/
 │   └── build.ps1             # PyInstaller Windows build script
 ├── src/bypassway/
@@ -175,6 +237,8 @@ pytest -v
 ├── THIRD_PARTY_NOTICES.md
 └── pyproject.toml
 ```
+
+</details>
 
 ### License
 
