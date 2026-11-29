@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
@@ -24,13 +25,9 @@ def _icon_path() -> Path | None:
 
 
 def _ui_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS")) / "bypassway" / "ui"
     return Path(__file__).resolve().parent / "ui"
-
-
-def _format_tooltip(state: dict[str, Any]) -> str:
-    sites = sum(1 for s in state.get("sites", []) if s.get("enabled") and s.get("route") == "direct")
-    apps = sum(1 for a in state.get("apps", []) if a.get("enabled") and a.get("route") == "direct")
-    return f"BypassWay · сайтов: {sites}, приложений: {apps}"
 
 
 def run(
@@ -73,62 +70,71 @@ def run(
     )
     bridge.attach_window(main_window)
 
-    tray_window = None
     tray: TrayController | None = None
-    if enable_tray:
-        tray_window = webview.create_window(
-            "BypassWay Tray",
-            url=str(ui_dir / "tray.html"),
-            js_api=bridge,
-            width=276,
-            height=308,
-            frameless=True,
-            on_top=True,
-            hidden=True,
-            resizable=False,
-            background_color=bg_color,
-        )
 
     force_quit = False
     shutting_down = False
+    quit_lock = threading.Lock()
 
-    def refresh_tray_async() -> None:
-        if tray_window is not None:
-            threading.Thread(
-                target=lambda: _safe_eval(tray_window, "window.refreshTray && window.refreshTray()"),
-                daemon=True,
-            ).start()
-
-    def refresh_main_async() -> None:
+    def refresh_main_async(state: dict[str, Any] | None = None) -> None:
+        if shutting_down:
+            return
+        if tray is not None and tray.is_hidden():
+            return
+        script = (
+            f"window.applyExternalState && window.applyExternalState({json.dumps(state, ensure_ascii=False)})"
+            if state is not None
+            else "window.syncFromBackend && window.syncFromBackend()"
+        )
         threading.Thread(
-            target=lambda: _safe_eval(main_window, "window.syncFromBackend && window.syncFromBackend()"),
+            target=lambda: _safe_eval(main_window, script),
             daemon=True,
         ).start()
 
     def on_state_changed(state: dict[str, Any]) -> None:
         if tray is not None:
-            tray.update_tooltip(_format_tooltip(state))
-        refresh_tray_async()
-        refresh_main_async()
+            tray.update_state(state)
+        refresh_main_async(state)
 
-    def quit_app() -> None:
-        nonlocal force_quit, shutting_down
-        if shutting_down:
-            return
-        shutting_down = True
-        force_quit = True
+    def _finish_quit() -> None:
         bridge.shutdown()
         if tray is not None:
             tray.dispose()
-        if tray_window is not None:
-            try:
-                tray_window.destroy()
-            except Exception:
-                pass
         try:
             main_window.destroy()
         except Exception:
             pass
+
+    def quit_app(*, from_ui_thread: bool = False) -> None:
+        nonlocal force_quit, shutting_down
+        with quit_lock:
+            if shutting_down:
+                return
+            shutting_down = True
+            force_quit = True
+
+        # Hide window immediately so exit feels instantaneous instead of appearing frozen.
+        if tray is not None:
+            tray.hide_popup()
+        if from_ui_thread and getattr(main_window, "native", None) is not None:
+            try:
+                main_window.native.ShowInTaskbar = False
+                main_window.native.Hide()
+            except Exception:
+                pass
+        elif tray is not None:
+            tray.hide_main()
+        else:
+            try:
+                main_window.hide()
+            except Exception:
+                pass
+
+        if from_ui_thread:
+            # Never block WinForms OnFormClosing or destroy windows re-entrantly on the UI thread.
+            threading.Thread(target=_finish_quit, name="BypassWayShutdown", daemon=False).start()
+        else:
+            _finish_quit()
 
     def relaunch_elevated() -> bool:
         if guard is not None:
@@ -143,12 +149,15 @@ def run(
                 guard.listen_for_activate(tray.show_main)
         return False
 
-    if tray_window is not None:
+    if enable_tray:
         tray = TrayController(
             main_window,
-            tray_window,
             icon,
-            on_before_popup=refresh_tray_async,
+            on_refresh_dns=lambda: bridge.refresh_dns_now(),
+            on_quit=lambda: quit_app(from_ui_thread=True),
+            on_restored=lambda: refresh_main_async(),
+            initial_state=store.snapshot(),
+            initially_hidden=start_minimized,
         )
         bridge.attach_callbacks(
             on_show_main=tray.show_main,
@@ -181,21 +190,29 @@ def run(
                     daemon=True,
                 ).start()
                 return False
-        quit_app()
+        quit_app(from_ui_thread=True)
         return False
 
     main_window.events.closing += on_main_closing
 
     def initial_sync() -> None:
+        bridge.sync_all(force_resolve=True)
         snapshot = store.snapshot()
-        routes.sync_sites(snapshot["sites"], force_resolve=True)
-        packet_engine.sync_apps(snapshot["apps"], routes.last_snapshot())
         if tray is not None:
-            tray.update_tooltip(_format_tooltip(snapshot))
+            tray.update_state(snapshot)
         refresh_main_async()
-        refresh_tray_async()
+
+    def on_main_loaded() -> None:
+        if tray is not None and start_minimized:
+            tray.suspend_if_hidden()
+            timer = threading.Timer(0.8, tray.suspend_if_hidden)
+            timer.daemon = True
+            timer.start()
+
+    main_window.events.loaded += on_main_loaded
 
     def startup(win: webview.Window) -> None:
+        win.events.shown.wait(10)
         if tray is not None:
             tray.setup()
         if guard is not None and tray is not None:

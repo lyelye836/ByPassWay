@@ -28,6 +28,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+build = [
+    "pyinstaller>=6.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/lyelye625/ByPassWay"

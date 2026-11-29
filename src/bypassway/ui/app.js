@@ -4,11 +4,11 @@ const ICONS = {
   gear: '<circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
   moon: '<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z"/>',
   sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/>',
-  folder: '<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/>',
   exit: '<path d="M6 2.5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h2M10 5l3 3-3 3M13 8H6"/>',
   search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
+  diag: '<path d="M2 8h3l2-4.5 2.5 9L11.5 8H14"/>',
 };
 
 const LOGO_SVG =
@@ -25,12 +25,14 @@ const ui = {
   tab: "sites",
   query: "",
   logTab: "action",
+  diagDomain: "",
   state: {
     version: "0.1.0",
     theme: "light",
     sites: [],
     apps: [],
     dns: { enabled: true, interval_minutes: 5 },
+    quic_fallback: true,
     close_action: "tray",
     autostart: false,
     logs: [],
@@ -39,8 +41,10 @@ const ui = {
       gateway: "—",
       adapter: "—",
       local_ip: "—",
+      local_ip6: "—",
       vpn: "—",
       is_admin: false,
+      external_routes_count: 0,
     },
   },
 };
@@ -106,7 +110,6 @@ function renderSidebar() {
 
   const dark = ui.state.theme === "dark";
   $("#theme").innerHTML = ic(dark ? "sun" : "moon") + `<span class="lb">${dark ? "Светлая тема" : "Тёмная тема"}</span>`;
-  $("#folder").innerHTML = ic("folder") + '<span class="lb">Открыть папку</span>';
   $("#quit").innerHTML = ic("exit") + '<span class="lb">Выйти</span>';
 }
 
@@ -121,12 +124,17 @@ function sitesListMarkup() {
       const st = s.status || {};
       const statusClass = st.state === "active" || st.state === "warn" || st.state === "error" ? `st-${st.state}` : "";
       const ipsTitle = Array.isArray(st.ips) && st.ips.length ? st.ips.join(", ") : "";
+      const linked = Array.isArray(s.linked_domains) ? s.linked_domains : [];
+      const pills =
+        (s.include_subdomains !== false ? '<span class="meta-pill" title="Включая поддомены">*.домен</span>' : "") +
+        (linked.length ? `<span class="meta-pill" title="${esc(linked.join(", "))}">+${linked.length} связ.</span>` : "");
       const sub = st.text ? `<small class="${statusClass}" title="${esc(ipsTitle)}">${esc(st.text)}</small>` : "";
       return (
         `<div class="row ${s.enabled ? "" : "off"}">` +
-        `<div class="nm"><b>${esc(s.domain)}</b>${sub}</div>` +
+        `<div class="nm"><b>${esc(s.domain)}${pills}</b>${sub}</div>` +
         routeBtn(s.route, `data-site-route="${esc(s.domain)}"`) +
         sw(s.enabled, `data-site-toggle="${esc(s.domain)}"`) +
+        `<button class="ib diag" type="button" data-site-diag="${esc(s.domain)}" title="Диагностика и связанные домены">${ic("diag")}</button>` +
         `<button class="ib" type="button" data-site-del="${esc(s.domain)}" title="Удалить">${ic("trash")}</button>` +
         "</div>"
       );
@@ -147,7 +155,8 @@ function appsListMarkup() {
       const key = esc(a.path || a.executable);
       const st = a.status || {};
       const statusClass = st.state === "active" || st.state === "warn" || st.state === "error" ? `st-${st.state}` : "";
-      const subText = st.text ? `${a.executable} · ${st.text}` : a.executable;
+      const pktText = st.state === "active" && st.packets > 0 ? ` · ${st.packets} пак.` : "";
+      const subText = st.text ? `${a.executable} · ${st.text}${pktText}` : a.executable;
       return (
         `<div class="row ${a.enabled ? "" : "off"}">` +
         `<div class="ico">${ic("app")}</div>` +
@@ -181,6 +190,7 @@ function renderSitesView() {
 function renderAppsView() {
   return (
     `<div class="head"><h1>Приложения</h1>` +
+    `<button class="btn" type="button" data-act="reconnectApps" title="Сбросить открытые соединения приложений для переключения маршрута">Переподключить</button>` +
     `<button class="btn" type="button" data-act="procs">Запущенные процессы</button>` +
     `<button class="btn pri" type="button" data-act="addApp">${ic("plus")}Добавить приложение</button></div>` +
     `<div class="search">${ic("search")}<input id="q" class="field" placeholder="Поиск" value="${esc(ui.query)}"></div>` +
@@ -205,19 +215,20 @@ function renderSettingsView() {
 
   return (
     `<div class="head"><h1>Параметры</h1></div>` +
-    `<div class="sec"><h2>Автообновление DNS</h2>` +
-    `<div class="kv"><span>Включить автообновление</span>${sw(s.dns.enabled, 'data-opt="dns"')}</div>` +
-    `<div class="kv"><span>Интервал</span><select id="dnsInterval">${[1, 5, 10, 15, 30]
+    `<div class="sec"><h2>Автообновление DNS и QUIC</h2>` +
+    `<div class="kv"><span>Включить автообновление DNS</span>${sw(s.dns.enabled, 'data-opt="dns"')}</div>` +
+    `<div class="kv"><span>Интервал (верхний предел, с учётом TTL)</span><select id="dnsInterval">${[1, 5, 10, 15, 30]
       .map((m) => `<option value="${m}" ${m === s.dns.interval_minutes ? "selected" : ""}>${m} мин</option>`)
       .join("")}</select></div>` +
+    `<div class="kv"><span>Отключать QUIC (HTTP/3) для прямых сайтов</span>${sw(s.quic_fallback !== false, 'data-opt="quic"')}</div>` +
     `<div class="kv"><span></span><button class="btn" type="button" data-act="dnsNow">Обновить сейчас</button></div></div>` +
     `<div class="sec"><div class="sec-head"><h2>Сетевое подключение</h2><button class="btn sm" type="button" data-act="refreshNet">Обновить</button></div>` +
     [
       ["Физический шлюз", net.gateway || "—"],
       ["Физический адаптер", net.adapter || "—"],
-      ["Локальный IP", net.local_ip || "—"],
+      ["Локальный IPv4", net.local_ip || "—"],
+      ["Локальный IPv6", net.local_ip6 || "Отсутствует"],
       ["VPN-интерфейс", net.vpn || "—"],
-      ["Права администратора", net.is_admin ? "Да" : "Нет (нужен запуск от администратора)"],
     ]
       .map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`)
       .join("") +
@@ -252,8 +263,8 @@ function renderSettingsView() {
     [
       ["Программа", "BypassWay"],
       ["Версия", s.version || "0.1.0"],
+      ["Разработчик", "lyelye625"],
       ["Лицензия", "MIT"],
-      ["Сторонние библиотеки", "pywebview, PyDivert (WinDivert), psutil"],
     ]
       .map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`)
       .join("") +
@@ -269,8 +280,9 @@ function render() {
   else main.innerHTML = renderSettingsView();
 }
 
-function openModal(title, subtitle, body, actions) {
+function openModal(title, subtitle, body, actions, { wide = false } = {}) {
   const dlg = $("#modal");
+  dlg.classList.toggle("wide", Boolean(wide));
   dlg.innerHTML =
     `<h3>${esc(title)}</h3>` +
     (subtitle ? `<p class="s">${esc(subtitle)}</p>` : "") +
@@ -284,6 +296,7 @@ function openModal(title, subtitle, body, actions) {
 function closeModal() {
   const dlg = $("#modal");
   if (dlg.open) dlg.close();
+  dlg.classList.remove("wide");
   dlg.innerHTML = "";
 }
 
@@ -301,20 +314,28 @@ const ACTIONS = {
     openModal(
       "Добавить сайт",
       "",
-      `<input id="dom" class="field" placeholder="example.com">${routeSeg()}<div id="err" class="err-msg"></div>`,
+      `<input id="dom" class="field" placeholder="example.com">` +
+        `<label class="chk"><input type="checkbox" id="domSub" checked>Включая поддомены (*.домен)</label>` +
+        `${routeSeg()}<div id="err" class="err-msg"></div>`,
       CANCEL_BTN + '<button class="btn pri" type="button" data-act="doAddSite">Добавить</button>'
     );
   },
 
   async doAddSite() {
     const err = $("#err");
+    const btn = $("[data-act=doAddSite]");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
     try {
-      await callApi("add_site", $("#dom").value, selectedRoute());
+      const incSub = Boolean($("#domSub") && $("#domSub").checked);
+      await callApi("add_site", $("#dom").value, selectedRoute(), incSub);
       closeModal();
       render();
       toast("Сайт добавлен");
     } catch (e) {
-      err.textContent = e.message;
+      if (err) err.textContent = e.message;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 
@@ -476,6 +497,198 @@ const ACTIONS = {
     await callApi("hide_to_tray");
   },
 
+  async diagnoseSite(domain) {
+    ui.diagDomain = domain;
+    openModal(
+      `Диагностика: ${domain}`,
+      "Проверяю DNS, таблицу маршрутов и открытые соединения...",
+      "",
+      CANCEL_BTN,
+      { wide: true }
+    );
+    try {
+      const res = await callApi("diagnose_site", domain);
+      const r = res.report;
+      const verdictColor =
+        r.verdict.state === "active" ? "var(--ok)" : r.verdict.state === "warn" ? "var(--warn)" : "var(--err)";
+      const dns = r.dns || {};
+      const ownerLabel = {
+        bypassway: "BypassWay",
+        external_direct: "Сторонний маршрут",
+        direct: "Прямой",
+        vpn: "VPN",
+      };
+
+      const warnsHtml = (r.warnings || []).length
+        ? `<div class="diag-sec"><h4>Предупреждения</h4>${r.warnings
+            .map((w) => `<div class="diag-warn">• ${esc(w)}</div>`)
+            .join("")}</div>`
+        : "";
+
+      const probesHtml = (r.probes || []).length
+        ? r.probes
+            .map(
+              (p) =>
+                `<div class="diag-card">` +
+                `<div class="diag-row"><b>${esc(p.ip)} (IPv${p.family})</b>` +
+                `<span class="diag-tag ${p.path === "direct" ? "direct" : "vpn"}">` +
+                `${p.path === "direct" ? "Напрямую" : "Через VPN"} · ${esc(ownerLabel[p.ownership] || p.ownership)}</span></div>` +
+                `<div>Интерфейс: ${esc(p.interface)} · Исходный IP: ${esc(p.source_ip)}</div>` +
+                `<div style="color:var(--tx2)">Маршрут: ${esc(p.route)}</div></div>`
+            )
+            .join("")
+        : '<div class="diag-card">Адреса не найдены</div>';
+
+      const connsHtml = (r.active_connections || []).length
+        ? `<div class="diag-sec"><h4>Открытые TCP-соединения (${r.active_connections.length})</h4>` +
+          r.active_connections
+            .slice(0, 12)
+            .map(
+              (c) =>
+                `<div class="diag-card"><div class="diag-row"><b>${esc(c.process)}</b>` +
+                `<span class="diag-tag ${c.path === "direct" ? "direct" : "vpn"}">${c.path === "direct" ? "Напрямую" : "Через VPN"}</span></div>` +
+                `<div>${esc(c.local)} → ${esc(c.remote)} (${esc(c.status)})</div></div>`
+            )
+            .join("") +
+          `</div>`
+        : "";
+
+      const sys4 = (dns.system_ipv4 || []).join(", ") || dns.system_ipv4_error || "нет";
+      const gw4 = (dns.gateway_ipv4 || []).join(", ") || dns.gateway_error || "не ответил";
+      const sys6 = (dns.system_ipv6 || []).join(", ") || "нет";
+      const ttlText = dns.gateway_ttl !== null && dns.gateway_ttl !== undefined ? `${dns.gateway_ttl} с` : "—";
+      const cnamesText = (dns.gateway_cnames || []).length ? dns.gateway_cnames.join(" → ") : "нет";
+
+      const siteCfg = ui.state.sites.find((s) => s.domain === r.domain);
+      const linkedList = siteCfg && Array.isArray(siteCfg.linked_domains) ? siteCfg.linked_domains : [];
+      const chipsHtml = linkedList.length
+        ? `<div class="chip-row">${linkedList
+            .map(
+              (dom) =>
+                `<span class="chip">${esc(dom)}<button type="button" data-unlink="${esc(dom)}" title="Отвязать">×</button></span>`
+            )
+            .join("")}</div>`
+        : '<div style="color:var(--tx2)">Связанных доменов пока нет.</div>';
+
+      const siteRulesHtml = siteCfg
+        ? `<div class="diag-sec"><h4>Поддомены и связанные домены</h4><div class="diag-card">` +
+          `<label class="chk" style="min-height:24px"><input type="checkbox" id="diagSub" ${siteCfg.include_subdomains !== false ? "checked" : ""}>` +
+          `Включая поддомены (*.${esc(r.domain)})</label>` +
+          chipsHtml +
+          `<div style="display:flex;gap:8px;margin-top:4px">` +
+          `<input id="linkDomInput" class="field" placeholder="Добавить связанный домен (например, 2ip.io)">` +
+          `<button class="btn" type="button" data-act="addLinkDom">Привязать</button></div>` +
+          `<div style="display:flex;gap:8px;align-items:center;margin-top:2px">` +
+          `<button class="btn sm" type="button" data-act="discoverDomains">Найти связанные домены</button></div>` +
+          `<div id="discoverBox"></div>` +
+          `</div></div>`
+        : "";
+
+      const body =
+        `<div class="diag-banner"><span class="dot" style="background:${verdictColor}"></span><span>${esc(r.verdict.text)}</span></div>` +
+        warnsHtml +
+        siteRulesHtml +
+        `<div class="diag-sec"><h4>DNS (IPv4 / IPv6)</h4><div class="diag-card">` +
+        `<div>Системный IPv4: ${esc(sys4)}</div>` +
+        `<div>DNS шлюза (${esc(dns.gateway_server || "—")}): ${esc(gw4)} · TTL: ${esc(ttlText)}</div>` +
+        `<div>CNAME: ${esc(cnamesText)}</div>` +
+        `<div>IPv6 (AAAA): ${esc(sys6)} · IPv6 на физическом адаптере: ${dns.physical_has_ipv6 ? "да" : "нет"}</div>` +
+        `</div></div>` +
+        `<div class="diag-sec"><h4>Фактический маршрут Windows</h4>${probesHtml}</div>` +
+        connsHtml;
+
+      openModal(
+        `Диагностика: ${r.domain}`,
+        "",
+        body,
+        '<button class="btn" type="button" data-act="refreshDiag">Проверить снова</button>' +
+          '<button class="btn pri" type="button" data-act="close">Закрыть</button>',
+        { wide: true }
+      );
+    } catch (e) {
+      closeModal();
+      toast(e.message);
+    }
+  },
+
+  async refreshDiag() {
+    if (ui.diagDomain) {
+      await ACTIONS.diagnoseSite(ui.diagDomain);
+    }
+  },
+
+  async addLinkDom() {
+    const inp = $("#linkDomInput");
+    if (!ui.diagDomain || !inp) return;
+    const raw = inp.value.trim();
+    if (!raw) return;
+    const siteCfg = ui.state.sites.find((s) => s.domain === ui.diagDomain);
+    const current = siteCfg && Array.isArray(siteCfg.linked_domains) ? siteCfg.linked_domains : [];
+    try {
+      await callApi("set_site_linked_domains", ui.diagDomain, [...current, raw]);
+      render();
+      toast("Связанный домен добавлен");
+      await ACTIONS.diagnoseSite(ui.diagDomain);
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  async discoverDomains() {
+    const box = $("#discoverBox");
+    if (!ui.diagDomain || !box) return;
+    box.innerHTML = '<div style="color:var(--tx2)">Ищу переадресации, CNAME и ресурсы страницы...</div>';
+    try {
+      const res = await callApi("discover_related_domains", ui.diagDomain);
+      const list = res.candidates || [];
+      if (!list.length) {
+        const errHint = (res.errors || []).length ? ` (${esc(res.errors[0])})` : "";
+        box.innerHTML = `<div style="color:var(--tx2)">Новых связанных доменов не обнаружено${errHint}.</div>`;
+        return;
+      }
+      box.innerHTML =
+        list
+          .map(
+            (c) =>
+              `<label class="chk" style="min-height:26px"><input type="checkbox" value="${esc(c.domain)}" checked>` +
+              `<span>${esc(c.domain)}</span><small>${esc(c.source)}</small></label>`
+          )
+          .join("") +
+        `<div style="margin-top:6px"><button class="btn pri sm" type="button" data-act="attachDiscovered">Привязать выбранные</button></div>`;
+    } catch (e) {
+      box.innerHTML = `<div class="err-msg">${esc(e.message)}</div>`;
+    }
+  },
+
+  async attachDiscovered() {
+    if (!ui.diagDomain) return;
+    const picked = [...document.querySelectorAll("#discoverBox input:checked")].map((i) => i.value);
+    if (!picked.length) {
+      toast("Выберите хотя бы один домен");
+      return;
+    }
+    const siteCfg = ui.state.sites.find((s) => s.domain === ui.diagDomain);
+    const current = siteCfg && Array.isArray(siteCfg.linked_domains) ? siteCfg.linked_domains : [];
+    try {
+      await callApi("set_site_linked_domains", ui.diagDomain, [...current, ...picked]);
+      render();
+      toast(`Привязано доменов: ${picked.length}`);
+      await ACTIONS.diagnoseSite(ui.diagDomain);
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  async reconnectApps() {
+    try {
+      const res = await callApi("reconnect_apps");
+      render();
+      toast(res.message || "Соединения сброшены");
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
   async clearLogs() {
     await callApi("clear_logs", ui.logTab);
     render();
@@ -495,14 +708,6 @@ const ACTIONS = {
     const next = ui.state.theme === "dark" ? "light" : "dark";
     await callApi("set_theme", next);
     render();
-  },
-
-  async openFolder() {
-    try {
-      await callApi("open_data_folder");
-    } catch (e) {
-      toast(e.message);
-    }
   },
 
   quit() {
@@ -554,9 +759,10 @@ document.addEventListener("click", async (e) => {
     return;
   }
   if (btn.id === "theme") return ACTIONS.toggleTheme();
-  if (btn.id === "folder") return ACTIONS.openFolder();
   if (btn.id === "quit") return ACTIONS.quit();
 
+  if (btn.disabled) return;
+  btn.disabled = true;
   try {
     if (d.siteRoute !== undefined) {
       const cur = ui.state.sites.find((s) => s.domain === d.siteRoute);
@@ -565,6 +771,16 @@ document.addEventListener("click", async (e) => {
       await callApi("toggle_site", d.siteToggle);
     } else if (d.siteDel !== undefined) {
       await callApi("remove_site", d.siteDel);
+    } else if (d.siteDiag !== undefined) {
+      await ACTIONS.diagnoseSite(d.siteDiag);
+      return;
+    } else if (d.unlink !== undefined && ui.diagDomain) {
+      const siteCfg = ui.state.sites.find((s) => s.domain === ui.diagDomain);
+      const next = ((siteCfg && siteCfg.linked_domains) || []).filter((x) => x !== d.unlink);
+      await callApi("set_site_linked_domains", ui.diagDomain, next);
+      render();
+      await ACTIONS.diagnoseSite(ui.diagDomain);
+      return;
     } else if (d.appRoute !== undefined) {
       const cur = ui.state.apps.find((a) => (a.path || a.executable) === d.appRoute);
       await callApi("set_app_route", d.appRoute, cur && cur.route === "direct" ? "vpn" : "direct");
@@ -574,6 +790,8 @@ document.addEventListener("click", async (e) => {
       await callApi("remove_app", d.appDel);
     } else if (d.opt === "dns") {
       await callApi("set_dns_settings", !ui.state.dns.enabled, ui.state.dns.interval_minutes);
+    } else if (d.opt === "quic") {
+      await callApi("set_quic_fallback", !(ui.state.quic_fallback !== false));
     } else if (d.opt === "autostart") {
       await callApi("set_autostart", !ui.state.autostart);
     } else if (d.close) {
@@ -586,6 +804,8 @@ document.addEventListener("click", async (e) => {
     render();
   } catch (err) {
     toast(err.message);
+  } finally {
+    if (btn.isConnected) btn.disabled = false;
   }
 });
 
@@ -617,6 +837,17 @@ document.addEventListener("change", async (e) => {
     filterProcessModal();
     return;
   }
+  if (e.target.id === "diagSub" && ui.diagDomain) {
+    try {
+      await callApi("set_site_subdomains", ui.diagDomain, Boolean(e.target.checked));
+      render();
+      toast(e.target.checked ? "Поддомены включены" : "Поддомены отключены");
+      await ACTIONS.diagnoseSite(ui.diagDomain);
+    } catch (err) {
+      toast(err.message);
+    }
+    return;
+  }
   if (e.target.id === "dnsInterval") {
     try {
       await callApi("set_dns_settings", ui.state.dns.enabled, Number(e.target.value));
@@ -632,6 +863,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.id === "dom") {
     e.preventDefault();
     ACTIONS.doAddSite();
+  } else if (e.key === "Enter" && e.target.id === "linkDomInput") {
+    e.preventDefault();
+    ACTIONS.addLinkDom();
   } else if (e.key === "Enter" && e.target.id === "appPath") {
     e.preventDefault();
     ACTIONS.doAddApp();
@@ -648,8 +882,15 @@ async function init() {
 }
 
 $("#modal").addEventListener("close", () => {
+  $("#modal").classList.remove("wide");
   $("#modal").innerHTML = "";
 });
+
+window.applyExternalState = (next) => {
+  if (!next || typeof next !== "object") return;
+  applyState(next);
+  if (!$("#modal").open) render();
+};
 
 window.syncFromBackend = async () => {
   if ($("#modal").open) return;

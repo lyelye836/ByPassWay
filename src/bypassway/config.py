@@ -38,6 +38,21 @@ RECOMMENDED_SITES: list[dict[str, object]] = [
     },
 ]
 
+# Known companion/CDN domains used alongside popular Russian & IP-check services.
+COMPANION_DOMAINS: dict[str, tuple[str, ...]] = {
+    "2ip.ru": ("2ip.io",),
+    "2ip.io": ("2ip.ru",),
+    "wildberries.ru": ("wb.ru", "wbbasket.ru", "wbstatic.net", "user-geo-data.wildberries.ru"),
+    "lamoda.ru": ("lmcdn.ru",),
+    "gosuslugi.ru": ("gu-st.ru", "esia.gosuslugi.ru"),
+    "ozon.ru": ("ozone.ru", "ozonusercontent.com"),
+    "yandex.ru": ("yastatic.net", "yandex.net"),
+    "ya.ru": ("yastatic.net", "yandex.net"),
+    "vk.com": ("vk.ru", "userapi.com", "vkvideo.ru", "vkuser.net"),
+    "ok.ru": ("mycdn.me",),
+    "mail.ru": ("imgsmail.ru",),
+}
+
 
 def default_data_dir() -> Path:
     local_app_data = os.environ.get("LOCALAPPDATA")
@@ -52,6 +67,7 @@ def default_state() -> dict:
         "sites": [],
         "apps": [],
         "dns": {"enabled": True, "interval_minutes": 5},
+        "quic_fallback": True,
         "close_action": "tray",
         "autostart": False,
         "logs": [],
@@ -116,6 +132,23 @@ def _format_app_name(path: Path) -> str:
     return stem[0].upper() + stem[1:] if stem.islower() else stem
 
 
+def _sanitize_linked_domains(raw_linked: object, owner_domain: str) -> list[str]:
+    if not isinstance(raw_linked, list):
+        return []
+    result: list[str] = []
+    seen = {owner_domain}
+    for raw in raw_linked:
+        try:
+            dom = normalize_domain(str(raw))
+        except ValueError:
+            continue
+        if dom in seen:
+            continue
+        seen.add(dom)
+        result.append(dom)
+    return result
+
+
 def _sanitize_route(value: object) -> str:
     return value if value in VALID_ROUTES else "direct"
 
@@ -131,6 +164,8 @@ def _sanitize_state(raw: object) -> dict:
         base["close_action"] = raw["close_action"]
     if isinstance(raw.get("autostart"), bool):
         base["autostart"] = raw["autostart"]
+    if isinstance(raw.get("quic_fallback"), bool):
+        base["quic_fallback"] = raw["quic_fallback"]
 
     dns_raw = raw.get("dns")
     if isinstance(dns_raw, dict):
@@ -156,6 +191,8 @@ def _sanitize_state(raw: object) -> dict:
                 "domain": domain,
                 "route": _sanitize_route(item.get("route")),
                 "enabled": bool(item.get("enabled", True)),
+                "include_subdomains": bool(item.get("include_subdomains", True)),
+                "linked_domains": _sanitize_linked_domains(item.get("linked_domains"), domain),
             }
         )
 
@@ -252,9 +289,17 @@ class ConfigStore:
             self._save()
             return self.snapshot()
 
-    def add_sites(self, domains: list[str], route: str = "direct") -> tuple[dict, int]:
+    def add_sites(
+        self,
+        domains: list[str],
+        route: str = "direct",
+        *,
+        include_subdomains: bool = True,
+        auto_link_companions: bool = True,
+    ) -> tuple[dict, int]:
         if route not in VALID_ROUTES:
             raise ValueError("Неизвестный маршрут")
+        sub_flag = bool(include_subdomains)
         with self._lock:
             existing = {item["domain"] for item in self._state["sites"]}
             added = 0
@@ -263,7 +308,16 @@ class ConfigStore:
                 if domain in existing:
                     continue
                 existing.add(domain)
-                self._state["sites"].append({"domain": domain, "route": route, "enabled": True})
+                linked = list(COMPANION_DOMAINS.get(domain, ())) if (auto_link_companions and sub_flag) else []
+                self._state["sites"].append(
+                    {
+                        "domain": domain,
+                        "route": route,
+                        "enabled": True,
+                        "include_subdomains": sub_flag,
+                        "linked_domains": linked,
+                    }
+                )
                 self.append_log("action", f"Добавлено правило: {domain}", save=False)
                 added += 1
             if added:
@@ -287,6 +341,25 @@ class ConfigStore:
             item["route"] = route
             label = "Напрямую" if route == "direct" else "Через VPN"
             self.append_log("action", f"{item['domain']}: {label}", save=False)
+            self._save()
+            return self.snapshot()
+
+    def set_site_subdomains(self, domain: str, enabled: bool) -> dict:
+        flag = bool(enabled)
+        with self._lock:
+            item = self._find_site(domain)
+            item["include_subdomains"] = flag
+            label = "включены" if flag else "отключены"
+            self.append_log("action", f"{item['domain']}: поддомены {label}", save=False)
+            self._save()
+            return self.snapshot()
+
+    def set_site_linked_domains(self, domain: str, linked_domains: list[str]) -> dict:
+        with self._lock:
+            item = self._find_site(domain)
+            cleaned = _sanitize_linked_domains(linked_domains, item["domain"])
+            item["linked_domains"] = cleaned
+            self.append_log("action", f"{item['domain']}: связанных доменов — {len(cleaned)}", save=False)
             self._save()
             return self.snapshot()
 
@@ -375,6 +448,15 @@ class ConfigStore:
     def set_autostart(self, enabled: bool) -> dict:
         with self._lock:
             self._state["autostart"] = bool(enabled)
+            self._save()
+            return self.snapshot()
+
+    def set_quic_fallback(self, enabled: bool) -> dict:
+        flag = bool(enabled)
+        with self._lock:
+            self._state["quic_fallback"] = flag
+            label = "включено" if flag else "отключено"
+            self.append_log("action", f"Отключение QUIC (HTTP/3) для прямых сайтов {label}", save=False)
             self._save()
             return self.snapshot()
 

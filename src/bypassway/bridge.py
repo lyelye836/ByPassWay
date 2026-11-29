@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from bypassway import __version__
-from bypassway.config import RECOMMENDED_SITES, ConfigStore
+from bypassway.config import RECOMMENDED_SITES, ConfigStore, normalize_domain
+from bypassway.diagnostics import diagnose_domain, find_external_host_routes
+from bypassway.discovery import DiscoveryResult, discover_related_domains
 from bypassway.packet_engine import PacketEngine
 from bypassway.processes import RunningProgram, list_running_programs
 from bypassway.routes import DnsRefreshWorker, RouteManager
@@ -24,6 +26,8 @@ class Bridge:
         process_lister: Callable[[], list[RunningProgram]] | None = None,
         autostart_setter: Callable[[bool], None] | None = None,
         autostart_checker: Callable[[], bool] | None = None,
+        domain_diagnoser: Callable[[str, RouteManager], dict[str, Any]] | None = None,
+        domain_discoverer: Callable[..., DiscoveryResult] | None = None,
     ) -> None:
         self._store = store
         self._routes = routes or RouteManager(store)
@@ -32,6 +36,12 @@ class Bridge:
         self._process_lister = process_lister or list_running_programs
         self._autostart_setter = autostart_setter or set_autostart
         self._autostart_checker = autostart_checker or is_autostart_enabled
+        self._domain_diagnoser = domain_diagnoser or diagnose_domain
+        self._domain_discoverer = domain_discoverer or discover_related_domains
+
+        self._packet_engine.set_dns_callback(self._on_dns_discovered)
+        if self._dns_worker is not None:
+            self._dns_worker.set_on_routes_updated(self._sync_site_assist_now)
 
         self._window: Any = None
         self._on_show_main: Callable[[], None] | None = None
@@ -90,8 +100,10 @@ class Bridge:
             "gateway": snap.gateway or (snap.error or "Не найден"),
             "adapter": snap.adapter_name or "—",
             "local_ip": snap.local_ip or "—",
+            "local_ip6": snap.local_ip6 or "Отсутствует",
             "vpn": snap.vpn_status,
             "is_admin": is_admin(),
+            "external_routes_count": len(find_external_host_routes(snap, self._routes.owned_ips())),
         }
         return state
 
@@ -109,11 +121,41 @@ class Bridge:
             return {"ok": False, "error": str(exc)}
 
     def _sync_sites_now(self, *, force_resolve: bool = False) -> dict[str, object]:
-        return self._routes.sync_sites(self._store.snapshot()["sites"], force_resolve=force_resolve)
+        summary = self._routes.sync_sites(self._store.snapshot()["sites"], force_resolve=force_resolve)
+        self._sync_site_assist_now()
+        if self._dns_worker is not None:
+            self._dns_worker.notify_settings_changed()
+        return summary
+
+    def _sync_site_assist_now(self) -> None:
+        state = self._store.snapshot()
+        has_direct = any(s.get("enabled") and s.get("route") == "direct" for s in state["sites"])
+        has_sub_direct = any(
+            s.get("enabled")
+            and s.get("route") == "direct"
+            and (s.get("include_subdomains", True) or s.get("linked_domains"))
+            for s in state["sites"]
+        )
+        self._packet_engine.sync_site_assist(
+            direct_site_ips=self._routes.routed_site_ips() if has_direct else set(),
+            dns_sniff=has_sub_direct,
+            quic_fallback=bool(state.get("quic_fallback", True)) and has_direct,
+        )
+
+    def _on_dns_discovered(self, qname: str, ips: tuple[str, ...], ttl: int | None) -> None:
+        result = self._routes.register_discovered_ips(qname, ips, ttl)
+        if result is None:
+            return
+        self._sync_site_assist_now()
+        self._emit_state_changed(self._state_payload())
 
     def _sync_apps_now(self, *, reconnect: bool = False) -> None:
         snap = self._routes.last_snapshot()
         self._packet_engine.sync_apps(self._store.snapshot()["apps"], snap, reconnect=reconnect)
+
+    def sync_all(self, *, force_resolve: bool = True) -> None:
+        self._sync_sites_now(force_resolve=force_resolve)
+        self._sync_apps_now(reconnect=False)
 
     def get_state(self) -> dict[str, Any]:
         return self._handle(lambda: {"state": self._state_payload(refresh_network=True)})
@@ -126,6 +168,21 @@ class Bridge:
 
         return self._handle(action, notify=True)
 
+    def list_external_routes(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            snap = self._routes.refresh_snapshot()
+            return {"routes": find_external_host_routes(snap, self._routes.owned_ips())}
+
+        return self._handle(action)
+
+    def diagnose_site(self, domain: str) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            normalized = normalize_domain(domain)
+            report = self._domain_diagnoser(normalized, self._routes)
+            return {"report": report}
+
+        return self._handle(action)
+
     def set_theme(self, theme: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_theme(theme)
@@ -133,15 +190,57 @@ class Bridge:
 
         return self._handle(action, notify=True)
 
-    def add_site(self, domain: str, route: str = "direct") -> dict[str, Any]:
+    def add_site(
+        self,
+        domain: str,
+        route: str = "direct",
+        include_subdomains: bool = True,
+    ) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            _, added = self._store.add_sites([domain], route)
+            _, added = self._store.add_sites([domain], route, include_subdomains=bool(include_subdomains))
             if not added:
                 raise ValueError("Этот сайт уже есть в списке")
             self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload(), "added": added}
 
         return self._handle(action, notify=True)
+
+    def set_site_subdomains(self, domain: str, enabled: bool) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._store.set_site_subdomains(domain, bool(enabled))
+            self._sync_sites_now(force_resolve=False)
+            return {"state": self._state_payload()}
+
+        return self._handle(action, notify=True)
+
+    def set_site_linked_domains(self, domain: str, linked_domains: list[str]) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._store.set_site_linked_domains(domain, list(linked_domains))
+            self._sync_sites_now(force_resolve=False)
+            return {"state": self._state_payload()}
+
+        return self._handle(action, notify=True)
+
+    def discover_related_domains(self, domain: str) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            normalized = normalize_domain(domain)
+            site = next((s for s in self._store.snapshot()["sites"] if s["domain"] == normalized), None)
+            inc_sub = bool(site.get("include_subdomains", True)) if site else True
+            linked = list(site.get("linked_domains") or ()) if site else []
+            gw = self._routes.last_snapshot().gateway
+            res = self._domain_discoverer(
+                normalized,
+                gateway=gw,
+                include_subdomains=inc_sub,
+                already_linked=linked,
+            )
+            return {
+                "domain": res.domain,
+                "candidates": list(res.candidates),
+                "errors": list(res.errors),
+            }
+
+        return self._handle(action)
 
     def add_recommended_sites(self, domains: list[str]) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -229,8 +328,15 @@ class Bridge:
     def set_app_route(self, app_path: str, route: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_app_route(app_path, route)
-            self._sync_apps_now(reconnect=False)
+            self._sync_apps_now(reconnect=(route == "direct"))
             return {"state": self._state_payload()}
+
+        return self._handle(action, notify=True)
+
+    def reconnect_apps(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._sync_apps_now(reconnect=True)
+            return {"state": self._state_payload(), "message": "Соединения приложений переподключены"}
 
         return self._handle(action, notify=True)
 
@@ -266,6 +372,14 @@ class Bridge:
             self._store.set_dns_settings(enabled, int(interval_minutes))
             if self._dns_worker is not None:
                 self._dns_worker.notify_settings_changed()
+            return {"state": self._state_payload()}
+
+        return self._handle(action, notify=True)
+
+    def set_quic_fallback(self, enabled: bool) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._store.set_quic_fallback(bool(enabled))
+            self._sync_site_assist_now()
             return {"state": self._state_payload()}
 
         return self._handle(action, notify=True)

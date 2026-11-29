@@ -85,6 +85,15 @@ def _make_bridge(tmp_path: Path) -> Bridge:
         process_lister=lambda: sample_procs,
         autostart_setter=lambda enabled: None,
         autostart_checker=lambda: store.snapshot()["autostart"],
+        domain_diagnoser=lambda domain, r: {
+            "domain": domain,
+            "verdict": {"state": "active", "text": "OK"},
+            "dns": {"system_ipv4": ["93.184.216.34"], "gateway_ipv4": ["93.184.216.34"], "system_ipv6": []},
+            "probes": [],
+            "conflicts": [],
+            "active_connections": [],
+            "warnings": [],
+        },
     )
 
 
@@ -114,6 +123,14 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
     net_res = bridge.refresh_network()
     assert net_res["ok"] is True
     assert net_res["state"]["network"]["local_ip"] == "192.168.1.90"
+
+    diag_res = bridge.diagnose_site("https://www.yandex.ru/")
+    assert diag_res["ok"] is True
+    assert diag_res["report"]["domain"] == "yandex.ru"
+
+    ext_res = bridge.list_external_routes()
+    assert ext_res["ok"] is True
+    assert ext_res["routes"] == []
 
     themed = bridge.set_theme("dark")
     assert themed["ok"] is True
@@ -179,3 +196,61 @@ def test_bridge_autostart_failure_preserves_config(tmp_path: Path) -> None:
     assert res["ok"] is False
     assert "администратора" in res["error"]
     assert store.snapshot()["autostart"] is False
+
+
+def test_bridge_subdomains_discovery_quic_and_reconnect(tmp_path: Path) -> None:
+    from bypassway.discovery import DiscoveryResult
+
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=("TAP-Windows",),
+        vpn_status="Обнаружен (TAP-Windows)",
+        routes=(),
+    )
+    routes = RouteManager(store, backend=_FakeRouteBackend(snap), resolver=lambda d: ["188.40.167.81"])
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeDivert(),
+        conn_provider=lambda kind="inet": [],
+    )
+    bridge = Bridge(
+        store,
+        routes=routes,
+        packet_engine=engine,
+        autostart_checker=lambda: False,
+        domain_discoverer=lambda dom, **kw: DiscoveryResult(
+            domain=dom,
+            candidates=({"domain": "2ip.io", "source": "переадресация"},),
+            errors=(),
+        ),
+    )
+
+    add_res = bridge.add_site("2ip.ru", "direct", False)
+    assert add_res["ok"] is True
+    assert add_res["state"]["sites"][0]["include_subdomains"] is False
+
+    sub_res = bridge.set_site_subdomains("2ip.ru", True)
+    assert sub_res["ok"] is True
+    assert sub_res["state"]["sites"][0]["include_subdomains"] is True
+
+    disc_res = bridge.discover_related_domains("2ip.ru")
+    assert disc_res["ok"] is True
+    assert disc_res["candidates"] == [{"domain": "2ip.io", "source": "переадресация"}]
+
+    link_res = bridge.set_site_linked_domains("2ip.ru", ["2ip.io"])
+    assert link_res["ok"] is True
+    assert link_res["state"]["sites"][0]["linked_domains"] == ["2ip.io"]
+
+    quic_res = bridge.set_quic_fallback(False)
+    assert quic_res["ok"] is True
+    assert quic_res["state"]["quic_fallback"] is False
+
+    rec_res = bridge.reconnect_apps()
+    assert rec_res["ok"] is True
+    bridge.shutdown()

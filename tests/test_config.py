@@ -70,8 +70,20 @@ def test_config_persists_sites_apps_and_settings(tmp_path: Path) -> None:
     assert reloaded["close_action"] == "quit"
     assert reloaded["autostart"] is True
     assert reloaded["sites"] == [
-        {"domain": "youtube.com", "route": "vpn", "enabled": True},
-        {"domain": "ya.ru", "route": "direct", "enabled": False},
+        {
+            "domain": "youtube.com",
+            "route": "vpn",
+            "enabled": True,
+            "include_subdomains": True,
+            "linked_domains": [],
+        },
+        {
+            "domain": "ya.ru",
+            "route": "direct",
+            "enabled": False,
+            "include_subdomains": True,
+            "linked_domains": ["yastatic.net", "yandex.net"],
+        },
     ]
     assert reloaded["apps"] == [
         {
@@ -100,3 +112,23 @@ def test_clear_logs_by_level(tmp_path: Path) -> None:
 
     state = store.clear_logs("warn")
     assert [entry["level"] for entry in state["logs"]] == ["error", "action"]
+
+
+def test_site_subdomains_linked_domains_and_quic_fallback(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    store.add_sites(["2ip.ru"], "direct", include_subdomains=False)
+    store.set_site_subdomains("2ip.ru", True)
+    store.set_site_linked_domains("2ip.ru", ["https://2ip.io/", "2ip.ru", "2IP.IO", "invalid"])
+    store.set_quic_fallback(False)
+
+    reloaded = ConfigStore(data_dir=tmp_path).snapshot()
+    assert reloaded["quic_fallback"] is False
+    assert reloaded["sites"] == [
+        {
+            "domain": "2ip.ru",
+            "route": "direct",
+            "enabled": True,
+            "include_subdomains": True,
+            "linked_domains": ["2ip.io"],
+        }
+    ]

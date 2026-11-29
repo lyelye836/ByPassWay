@@ -4,8 +4,12 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
 import ipaddress
+import os
 import socket
-from typing import Callable, Iterable
+import struct
+from typing import Callable, Iterable, Protocol
+
+import psutil
 
 _IF_TYPE_LOOPBACK = 24
 _IF_TYPE_PPP = 23
@@ -222,6 +226,7 @@ class NetworkSnapshot:
     vpn_status: str
     routes: tuple[RouteEntry, ...]
     error: str | None = None
+    interfaces: tuple[InterfaceInfo, ...] = ()
 
 
 def _is_vpn_interface(iface: InterfaceInfo, tunnel_indices: set[int]) -> bool:
@@ -313,6 +318,7 @@ def analyze_snapshot(
             vpn_status=vpn_status,
             routes=route_list,
             error="Активный физический шлюз не найден",
+            interfaces=tuple(iface for iface in iface_list if not iface.is_filter),
         )
 
     chosen = default_routes[0]
@@ -331,7 +337,172 @@ def analyze_snapshot(
         vpn_status=vpn_status,
         routes=route_list,
         error=None if local_ip else "У физического адаптера отсутствует IPv4-адрес",
+        interfaces=tuple(iface for iface in iface_list if not iface.is_filter),
     )
+
+
+@dataclass(frozen=True)
+class DnsQueryResult:
+    ips: tuple[str, ...]
+    cnames: tuple[str, ...]
+    min_ttl: int | None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedDomain:
+    ips: tuple[str, ...]
+    min_ttl: int | None
+    cnames: tuple[str, ...]
+    hosts: tuple[str, ...]
+    error: str | None = None
+
+
+def _encode_dns_name(ascii_host: str) -> bytes:
+    parts = [part.encode("ascii") for part in ascii_host.strip(".").split(".") if part]
+    if not parts or any(len(part) > 63 for part in parts):
+        raise ValueError(f"Некорректный домен для DNS-запроса: {ascii_host}")
+    return b"".join(bytes([len(part)]) + part for part in parts) + b"\x00"
+
+
+def _read_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
+    labels: list[str] = []
+    pos = offset
+    end_offset: int | None = None
+    jumps = 0
+
+    while pos < len(packet):
+        length = packet[pos]
+        if length == 0:
+            if end_offset is None:
+                end_offset = pos + 1
+            break
+        if (length & 0xC0) == 0xC0:
+            if pos + 1 >= len(packet):
+                raise ValueError("Некорректный указатель DNS")
+            ptr = ((length & 0x3F) << 8) | packet[pos + 1]
+            if end_offset is None:
+                end_offset = pos + 2
+            pos = ptr
+            jumps += 1
+            if jumps > 16:
+                raise ValueError("Зацикливание указателей DNS")
+            continue
+        if length > 63 or pos + 1 + length > len(packet):
+            raise ValueError("Некорректная метка DNS")
+        labels.append(packet[pos + 1 : pos + 1 + length].decode("ascii", errors="replace"))
+        pos += 1 + length
+
+    return ".".join(labels).lower(), (end_offset if end_offset is not None else pos)
+
+
+def _parse_dns_packet(
+    packet: bytes,
+    *,
+    expected_txid: int | None,
+) -> tuple[str, DnsQueryResult] | None:
+    if len(packet) < 12:
+        if expected_txid is not None:
+            return "", DnsQueryResult((), (), None, "Короткий ответ DNS")
+        return None
+    txid, flags, qdcount, ancount, _, _ = struct.unpack("!HHHHHH", packet[:12])
+    if expected_txid is not None and txid != expected_txid:
+        return "", DnsQueryResult((), (), None, "Несовпадение ID ответа DNS")
+    if expected_txid is None and (flags & 0x8000) == 0:
+        return None
+    rcode = flags & 0x0F
+    if rcode != 0:
+        if expected_txid is not None:
+            return "", DnsQueryResult((), (), None, f"DNS вернул код ошибки {rcode}")
+        return None
+
+    offset = 12
+    qname_first = ""
+    try:
+        for idx in range(qdcount):
+            qname, offset = _read_dns_name(packet, offset)
+            offset += 4
+            if offset > len(packet):
+                if expected_txid is not None:
+                    return "", DnsQueryResult((), (), None, "Неполная секция вопросов DNS")
+                return None
+            if idx == 0:
+                qname_first = qname
+
+        ips: set[str] = set()
+        cnames: list[str] = []
+        min_ttl: int | None = None
+
+        for _ in range(ancount):
+            if offset >= len(packet):
+                break
+            _, offset = _read_dns_name(packet, offset)
+            if offset + 10 > len(packet):
+                break
+            rtype, rclass, ttl, rdlen = struct.unpack("!HHIH", packet[offset : offset + 10])
+            offset += 10
+            if offset + rdlen > len(packet):
+                break
+            rdata = packet[offset : offset + rdlen]
+            if rclass == 1 and rtype == 1 and rdlen == 4:
+                ip = ipaddress.IPv4Address(rdata)
+                if ip.is_global:
+                    ips.add(str(ip))
+                    min_ttl = ttl if min_ttl is None else min(min_ttl, ttl)
+            elif rclass == 1 and rtype == 5:
+                cname, _ = _read_dns_name(packet, offset)
+                if cname and cname not in cnames:
+                    cnames.append(cname)
+                    min_ttl = ttl if min_ttl is None else min(min_ttl, ttl)
+            offset += rdlen
+    except ValueError as exc:
+        if expected_txid is not None:
+            return "", DnsQueryResult((), (), None, str(exc))
+        return None
+
+    if expected_txid is None and not qname_first:
+        return None
+
+    return qname_first, DnsQueryResult(
+        ips=tuple(sorted(ips, key=ipaddress.IPv4Address)),
+        cnames=tuple(cnames),
+        min_ttl=min_ttl,
+        error=None if ips else "Публичные IPv4-адреса не найдены",
+    )
+
+
+def parse_dns_a_response(packet: bytes, expected_txid: int) -> DnsQueryResult:
+    parsed = _parse_dns_packet(packet, expected_txid=expected_txid)
+    assert parsed is not None
+    return parsed[1]
+
+
+def parse_dns_packet_with_question(packet: bytes) -> tuple[str, DnsQueryResult] | None:
+    """Parse an inbound DNS UDP response packet into (qname, DnsQueryResult)."""
+    return _parse_dns_packet(packet, expected_txid=None)
+
+
+def query_dns_a(domain: str, server: str, *, timeout: float = 1.5) -> DnsQueryResult:
+    try:
+        ascii_host = domain.encode("idna").decode("ascii")
+        qname = _encode_dns_name(ascii_host)
+    except (UnicodeError, ValueError) as exc:
+        return DnsQueryResult((), (), None, str(exc))
+
+    txid = int.from_bytes(os.urandom(2), "big")
+    header = struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0)
+    query = header + qname + struct.pack("!HH", 1, 1)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(query, (server, 53))
+        resp, _ = sock.recvfrom(4096)
+        return parse_dns_a_response(resp, txid)
+    except OSError as exc:
+        return DnsQueryResult((), (), None, str(exc))
+    finally:
+        sock.close()
 
 
 def resolve_ipv4(
@@ -364,8 +535,307 @@ def resolve_ipv4(
     return sorted(addresses, key=ipaddress.IPv4Address)
 
 
+def resolve_domain_bundle(
+    domain: str,
+    *,
+    gateway: str | None = None,
+    include_subdomains: bool = True,
+    linked_domains: Iterable[str] = (),
+    gateway_dns_lookup: Callable[[str, str], DnsQueryResult] = query_dns_a,
+    system_lookup: Callable[[str], list[str]] = resolve_ipv4,
+) -> ResolvedDomain:
+    """Resolve primary domain, optional www subdomain, and linked domains via gateway + system DNS."""
+    hosts: list[str] = [domain]
+    if include_subdomains and not domain.startswith("www."):
+        hosts.append(f"www.{domain}")
+    for extra in linked_domains:
+        cleaned = str(extra).strip().lower().rstrip(".")
+        if cleaned and cleaned not in hosts:
+            hosts.append(cleaned)
+            if include_subdomains and not cleaned.startswith("www.") and cleaned.count(".") == 1:
+                www_extra = f"www.{cleaned}"
+                if www_extra not in hosts:
+                    hosts.append(www_extra)
+
+    ips: set[str] = set()
+    cnames: list[str] = []
+    min_ttl: int | None = None
+    primary_errors: list[str] = []
+
+    for idx, host in enumerate(hosts):
+        host_ips: set[str] = set()
+        if gateway:
+            gw_res = gateway_dns_lookup(host, gateway)
+            host_ips.update(gw_res.ips)
+            for cname in gw_res.cnames:
+                if cname and cname not in cnames:
+                    cnames.append(cname)
+            if gw_res.min_ttl is not None and (gw_res.ips or gw_res.cnames):
+                min_ttl = gw_res.min_ttl if min_ttl is None else min(min_ttl, gw_res.min_ttl)
+            elif idx == 0 and gw_res.error:
+                primary_errors.append(gw_res.error)
+
+        try:
+            host_ips.update(system_lookup(host))
+        except (ValueError, KeyError) as exc:
+            if idx == 0:
+                primary_errors.append(str(exc))
+
+        ips.update(host_ips)
+
+    if not ips:
+        msg = primary_errors[-1] if primary_errors else f"DNS не вернул публичных IPv4-адресов для {domain}"
+        return ResolvedDomain((), min_ttl, tuple(cnames), tuple(hosts), error=msg)
+
+    return ResolvedDomain(
+        ips=tuple(sorted(ips, key=ipaddress.IPv4Address)),
+        min_ttl=min_ttl,
+        cnames=tuple(cnames),
+        hosts=tuple(hosts),
+        error=None,
+    )
+
+
+def resolve_ipv6(
+    domain: str,
+    *,
+    lookup: Callable[..., list[tuple]] = socket.getaddrinfo,
+) -> list[str]:
+    try:
+        ascii_host = domain.encode("idna").decode("ascii")
+        records = lookup(ascii_host, None, socket.AF_INET6, socket.SOCK_STREAM)
+    except (UnicodeError, OSError):
+        return []
+
+    addresses: set[str] = set()
+    for record in records:
+        raw_ip = record[4][0]
+        try:
+            ip = ipaddress.IPv6Address(raw_ip)
+        except ValueError:
+            continue
+        if ip.is_global:
+            addresses.add(str(ip))
+    return sorted(addresses, key=ipaddress.IPv6Address)
+
+
+def probe_windows_route(ip_str: str, port: int = 443) -> tuple[int | None, str | None]:
+    """Return (best_interface_index, selected_source_ip) chosen by Windows for ip_str."""
+    ip_obj = ipaddress.ip_address(ip_str)
+    family = socket.AF_INET if ip_obj.version == 4 else socket.AF_INET6
+
+    best_if: int | None = None
+    try:
+        dll = _iphlpapi()
+        sa = _SOCKADDR_INET()
+        if family == socket.AF_INET:
+            sa.Ipv4.sin_family = socket.AF_INET
+            sa.Ipv4.sin_port = socket.htons(port)
+            sa.Ipv4.sin_addr[:] = ip_obj.packed
+        else:
+            sa.Ipv6.sin6_family = socket.AF_INET6
+            sa.Ipv6.sin6_port = socket.htons(port)
+            sa.Ipv6.sin6_addr[:] = ip_obj.packed
+        if_idx = wintypes.DWORD()
+        if dll.GetBestInterfaceEx(ctypes.byref(sa), ctypes.byref(if_idx)) == 0:
+            best_if = int(if_idx.value)
+    except (AttributeError, OSError):
+        pass
+
+    source_ip: str | None = None
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    try:
+        sock.connect((str(ip_obj), port))
+        source_ip = sock.getsockname()[0]
+    except OSError:
+        source_ip = None
+    finally:
+        sock.close()
+
+    return best_if, source_ip
+
+
 def _iphlpapi() -> ctypes.WinDLL:
     return ctypes.WinDLL("iphlpapi")
+
+
+_MIB_TCP_STATE_DELETE_TCB = 12
+
+
+class _MIB_TCPROW(ctypes.Structure):
+    _fields_ = [
+        ("dwState", wintypes.DWORD),
+        ("dwLocalAddr", wintypes.DWORD),
+        ("dwLocalPort", wintypes.DWORD),
+        ("dwRemoteAddr", wintypes.DWORD),
+        ("dwRemotePort", wintypes.DWORD),
+    ]
+
+
+def delete_ipv4_tcp_connection(local_ip: str, local_port: int, remote_ip: str, remote_port: int) -> bool:
+    """Terminate an active IPv4 TCP socket via SetTcpEntry."""
+    try:
+        dll = _iphlpapi()
+    except OSError:
+        return False
+    row = _MIB_TCPROW(
+        dwState=_MIB_TCP_STATE_DELETE_TCB,
+        dwLocalAddr=int.from_bytes(ipaddress.IPv4Address(local_ip).packed, "little"),
+        dwLocalPort=socket.htons(local_port),
+        dwRemoteAddr=int.from_bytes(ipaddress.IPv4Address(remote_ip).packed, "little"),
+        dwRemotePort=socket.htons(remote_port),
+    )
+    return dll.SetTcpEntry(ctypes.byref(row)) == 0
+
+
+def reset_tcp_connections(
+    *,
+    target_ips: set[str] | None = None,
+    match_local_ip: str | None = None,
+    exclude_local_ip: str | None = None,
+    pid_filter: Callable[[int], bool] | None = None,
+    conn_provider: Callable[..., list] = psutil.net_connections,
+    tcp_resetter: Callable[[str, int, str, int], bool] = delete_ipv4_tcp_connection,
+) -> int:
+    """Reset matching ESTABLISHED public IPv4 TCP sockets."""
+    if target_ips is not None and not target_ips:
+        return 0
+    try:
+        conns = conn_provider(kind="tcp")
+    except (psutil.AccessDenied, OSError):
+        return 0
+
+    reset_count = 0
+    reset_states = (psutil.CONN_ESTABLISHED, getattr(psutil, "CONN_SYN_SENT", "SYN_SENT"))
+    for conn in conns:
+        if conn.status not in reset_states or not conn.laddr or not conn.raddr:
+            continue
+        if getattr(conn, "family", socket.AF_INET) != socket.AF_INET:
+            continue
+        remote_ip = str(conn.raddr.ip)
+        try:
+            if not ipaddress.IPv4Address(remote_ip).is_global:
+                continue
+        except ValueError:
+            continue
+        if target_ips is not None and remote_ip not in target_ips:
+            continue
+        local_ip = str(conn.laddr.ip)
+        if match_local_ip is not None and local_ip != match_local_ip:
+            continue
+        if exclude_local_ip is not None and local_ip == exclude_local_ip:
+            continue
+        if pid_filter is not None:
+            pid = int(conn.pid) if conn.pid else 0
+            if not pid or not pid_filter(pid):
+                continue
+        if tcp_resetter(local_ip, int(conn.laddr.port), remote_ip, int(conn.raddr.port)):
+            reset_count += 1
+    return reset_count
+
+
+BYPASSWAY_METRIC = 55
+BYPASSWAY_APP_METRIC = 56
+_MIB_IPPROTO_NETMGMT = 3
+_INFINITE_LIFETIME = 0xFFFFFFFF
+_ERROR_ACCESS_DENIED = 5
+_ERROR_NOT_FOUND = 1168
+_ERROR_OBJECT_ALREADY_EXISTS = 5010
+
+
+class RouteBackend(Protocol):
+    def snapshot(self) -> NetworkSnapshot: ...
+
+    def add_host_route(
+        self,
+        interface_luid: int,
+        interface_index: int,
+        ip: str,
+        gateway: str,
+        metric: int = BYPASSWAY_METRIC,
+    ) -> None: ...
+
+    def delete_host_route(
+        self,
+        interface_luid: int,
+        interface_index: int,
+        ip: str,
+        gateway: str,
+        metric: int = BYPASSWAY_METRIC,
+    ) -> None: ...
+
+
+def _fill_ipv4_route_row(
+    row: MIB_IPFORWARD_ROW2,
+    interface_luid: int,
+    interface_index: int,
+    ip: str,
+    gateway: str,
+    metric: int,
+) -> None:
+    dst_bytes = ipaddress.IPv4Address(ip).packed
+    gw_bytes = ipaddress.IPv4Address(gateway).packed
+
+    row.InterfaceLuid = interface_luid
+    row.InterfaceIndex = interface_index
+    row.DestinationPrefix.Prefix.si_family = socket.AF_INET
+    row.DestinationPrefix.Prefix.Ipv4.sin_family = socket.AF_INET
+    row.DestinationPrefix.Prefix.Ipv4.sin_addr[:] = dst_bytes
+    row.DestinationPrefix.PrefixLength = 32
+    row.NextHop.si_family = socket.AF_INET
+    row.NextHop.Ipv4.sin_family = socket.AF_INET
+    row.NextHop.Ipv4.sin_addr[:] = gw_bytes
+    row.ValidLifetime = _INFINITE_LIFETIME
+    row.PreferredLifetime = _INFINITE_LIFETIME
+    row.Metric = metric
+    row.Protocol = _MIB_IPPROTO_NETMGMT
+
+
+class Win32RouteBackend:
+    """Manage active non-persistent IPv4 host routes via iphlpapi.dll."""
+
+    def snapshot(self) -> NetworkSnapshot:
+        return read_windows_snapshot()
+
+    def add_host_route(
+        self,
+        interface_luid: int,
+        interface_index: int,
+        ip: str,
+        gateway: str,
+        metric: int = BYPASSWAY_METRIC,
+    ) -> None:
+        dll = _iphlpapi()
+        row = MIB_IPFORWARD_ROW2()
+        dll.InitializeIpForwardEntry(ctypes.byref(row))
+        _fill_ipv4_route_row(row, interface_luid, interface_index, ip, gateway, metric)
+        rc = dll.CreateIpForwardEntry2(ctypes.byref(row))
+        if rc == 0:
+            return
+        if rc == _ERROR_ACCESS_DENIED:
+            raise PermissionError("Требуются права администратора для изменения маршрутов")
+        if rc == _ERROR_OBJECT_ALREADY_EXISTS:
+            raise FileExistsError(f"Маршрут для {ip}/32 уже существует")
+        raise OSError(rc, ctypes.FormatError(rc))
+
+    def delete_host_route(
+        self,
+        interface_luid: int,
+        interface_index: int,
+        ip: str,
+        gateway: str,
+        metric: int = BYPASSWAY_METRIC,
+    ) -> None:
+        dll = _iphlpapi()
+        row = MIB_IPFORWARD_ROW2()
+        dll.InitializeIpForwardEntry(ctypes.byref(row))
+        _fill_ipv4_route_row(row, interface_luid, interface_index, ip, gateway, metric)
+        rc = dll.DeleteIpForwardEntry2(ctypes.byref(row))
+        if rc in (0, _ERROR_NOT_FOUND):
+            return
+        if rc == _ERROR_ACCESS_DENIED:
+            raise PermissionError("Требуются права администратора для удаления маршрута")
+        raise OSError(rc, ctypes.FormatError(rc))
 
 
 def _read_table(call_fn: Callable[[ctypes.c_void_p], int], row_type: type[ctypes.Structure]) -> list:

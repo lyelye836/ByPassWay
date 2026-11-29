@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+import ipaddress
 import socket
+import struct
 
 import pytest
 
 from bypassway.network import (
+    DnsQueryResult,
     InterfaceInfo,
     NetworkSnapshot,
     RouteEntry,
     analyze_snapshot,
+    parse_dns_a_response,
+    parse_dns_packet_with_question,
+    probe_windows_route,
     read_windows_snapshot,
+    reset_tcp_connections,
+    resolve_domain_bundle,
     resolve_ipv4,
+    resolve_ipv6,
 )
 
 
@@ -143,3 +152,133 @@ def test_read_windows_snapshot_live_readonly() -> None:
     snap = read_windows_snapshot()
     assert isinstance(snap, NetworkSnapshot)
     assert snap.vpn_status
+
+
+def test_parse_dns_a_response_extracts_cname_ip_and_ttl() -> None:
+    txid = 0x4321
+    qname = b"\x03www\x07example\x03com\x00"
+    header = struct.pack("!HHHHHH", txid, 0x8180, 1, 2, 0, 0)
+    question = qname + struct.pack("!HH", 1, 1)
+    # Answer 1: CNAME -> example.com (compressed pointer to offset 16 = 0xC010)
+    ans1 = b"\xc0\x0c" + struct.pack("!HHIH", 5, 1, 180, 2) + b"\xc0\x10"
+    # Answer 2: A -> 93.184.216.34 with TTL 90
+    ans2 = b"\xc0\x10" + struct.pack("!HHIH", 1, 1, 90, 4) + ipaddress.IPv4Address("93.184.216.34").packed
+
+    parsed = parse_dns_a_response(header + question + ans1 + ans2, txid)
+    assert parsed.ips == ("93.184.216.34",)
+    assert parsed.cnames == ("example.com",)
+    assert parsed.min_ttl == 90
+    assert parsed.error is None
+
+
+def test_resolve_ipv6_filters_non_global() -> None:
+    def fake_lookup(host, port, family, socktype):
+        return [
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 0, 0, 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("fe80::1", 0, 0, 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("2606:2800:220:1:248:1893:25c8:1946", 0, 0, 0)),
+        ]
+
+    assert resolve_ipv6("example.com", lookup=fake_lookup) == ["2606:2800:220:1:248:1893:25c8:1946"]
+
+
+def test_probe_windows_route_live_readonly() -> None:
+    best_if, src_ip = probe_windows_route("1.1.1.1")
+    assert best_if is None or isinstance(best_if, int)
+    assert src_ip is None or isinstance(src_ip, str)
+
+
+def test_parse_dns_packet_with_question_extracts_qname_and_ignores_queries() -> None:
+    qname = b"\x03api\x06lamoda\x02ru\x00"
+    question = qname + struct.pack("!HH", 1, 1)
+    # Query packet (QR=0) must be ignored.
+    query_pkt = struct.pack("!HHHHHH", 0x1122, 0x0100, 1, 0, 0, 0) + question
+    assert parse_dns_packet_with_question(query_pkt) is None
+
+    # Response packet (QR=1) returns qname and A records.
+    resp_hdr = struct.pack("!HHHHHH", 0x1122, 0x8180, 1, 1, 0, 0)
+    ans = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 45, 4) + ipaddress.IPv4Address("155.212.235.28").packed
+    parsed = parse_dns_packet_with_question(resp_hdr + question + ans)
+    assert parsed is not None
+    parsed_qname, res = parsed
+    assert parsed_qname == "api.lamoda.ru"
+    assert res.ips == ("155.212.235.28",)
+    assert res.min_ttl == 45
+
+
+def test_resolve_domain_bundle_merges_gateway_system_www_and_linked() -> None:
+    def gw_lookup(host: str, server: str) -> DnsQueryResult:
+        mapping = {
+            "2ip.ru": DnsQueryResult(("188.40.167.81",), ("edge.2ip.io",), 120),
+            "www.2ip.ru": DnsQueryResult((), (), None, "DNS вернул код ошибки 3"),
+            "2ip.io": DnsQueryResult(("188.40.167.82",), (), 60),
+        }
+        return mapping.get(host, DnsQueryResult((), (), None, "not found"))
+
+    def sys_lookup(host: str) -> list[str]:
+        if host == "2ip.ru":
+            return ["188.40.167.81", "188.40.167.83"]
+        raise ValueError("NXDOMAIN")
+
+    bundle = resolve_domain_bundle(
+        "2ip.ru",
+        gateway="192.168.1.1",
+        include_subdomains=True,
+        linked_domains=["2ip.io"],
+        gateway_dns_lookup=gw_lookup,
+        system_lookup=sys_lookup,
+    )
+    assert bundle.error is None
+    assert bundle.ips == ("188.40.167.81", "188.40.167.82", "188.40.167.83")
+    assert bundle.cnames == ("edge.2ip.io",)
+    assert bundle.min_ttl == 60
+    assert bundle.hosts == ("2ip.ru", "www.2ip.ru", "2ip.io", "www.2ip.io")
+
+
+def test_reset_tcp_connections_filters_by_ips_local_and_pid() -> None:
+    from types import SimpleNamespace
+    import psutil
+
+    conns = [
+        SimpleNamespace(
+            status=psutil.CONN_ESTABLISHED,
+            pid=10,
+            family=socket.AF_INET,
+            laddr=SimpleNamespace(ip="10.119.134.186", port=50001),
+            raddr=SimpleNamespace(ip="188.40.167.81", port=443),
+        ),
+        SimpleNamespace(
+            status=psutil.CONN_ESTABLISHED,
+            pid=10,
+            family=socket.AF_INET,
+            laddr=SimpleNamespace(ip="192.168.1.90", port=50002),
+            raddr=SimpleNamespace(ip="188.40.167.81", port=443),
+        ),
+        SimpleNamespace(
+            status=psutil.CONN_ESTABLISHED,
+            pid=20,
+            family=socket.AF_INET,
+            laddr=SimpleNamespace(ip="10.119.134.186", port=50003),
+            raddr=SimpleNamespace(ip="127.0.0.1", port=8080),
+        ),
+    ]
+
+    vpn_resets: list[tuple[str, int, str, int]] = []
+    n_vpn = reset_tcp_connections(
+        target_ips={"188.40.167.81"},
+        exclude_local_ip="192.168.1.90",
+        conn_provider=lambda kind="tcp": conns,
+        tcp_resetter=lambda *args: vpn_resets.append(args) or True,
+    )
+    assert n_vpn == 1
+    assert vpn_resets == [("10.119.134.186", 50001, "188.40.167.81", 443)]
+
+    direct_resets: list[tuple[str, int, str, int]] = []
+    n_direct = reset_tcp_connections(
+        target_ips={"188.40.167.81"},
+        match_local_ip="192.168.1.90",
+        conn_provider=lambda kind="tcp": conns,
+        tcp_resetter=lambda *args: direct_resets.append(args) or True,
+    )
+    assert n_direct == 1
+    assert direct_resets == [("192.168.1.90", 50002, "188.40.167.81", 443)]

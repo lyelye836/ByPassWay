@@ -221,6 +221,10 @@ h2 {
   color: var(--err);
 }
 
+.ib.diag:hover {
+  color: var(--ac);
+}
+
 .field {
   height: 34px;
   width: 100%;
@@ -532,6 +536,114 @@ dialog.md {
   flex-direction: column;
   padding: 22px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+}
+
+dialog.md.wide {
+  width: min(620px, calc(100vw - 24px));
+}
+
+.diag-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--sub);
+  font-size: 13px;
+}
+
+.diag-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.diag-sec h4 {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tx2);
+}
+
+.diag-card {
+  background: var(--sub);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diag-tag {
+  font-size: 11.5px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--pane);
+  color: var(--tx2);
+}
+
+.diag-tag.direct {
+  color: var(--ok);
+}
+
+.diag-tag.vpn {
+  color: var(--ac);
+}
+
+.diag-warn {
+  font-size: 12.5px;
+  color: var(--warn);
+}
+
+.meta-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--sub);
+  color: var(--tx2);
+  font-size: 11px;
+  font-weight: 400;
+  vertical-align: middle;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--pane);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.chip button {
+  background: none;
+  border: 0;
+  color: var(--tx2);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.chip button:hover {
+  color: var(--err);
 }
 
 dialog.md::backdrop {
