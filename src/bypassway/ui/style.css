@@ -591,6 +591,23 @@ dialog.md::backdrop {
   margin-left: auto;
 }
 
+.proc-lb {
+  flex: 1;
+  min-width: 0;
+}
+
+.proc-lb b, .proc-lb small {
+  display: block;
+  margin-left: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proc-lb b {
+  font-weight: 400;
+}
+
 .err-msg {
   color: var(--err);
   font-size: 12px;

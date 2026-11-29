@@ -9,6 +9,7 @@ import webview
 
 from bypassway.bridge import Bridge
 from bypassway.config import ConfigStore
+from bypassway.packet_engine import PacketEngine
 from bypassway.routes import DnsRefreshWorker, RouteManager
 
 
@@ -29,8 +30,9 @@ def run(
 ) -> None:
     store = ConfigStore()
     routes = RouteManager(store)
+    packet_engine = PacketEngine(store)
     dns_worker = DnsRefreshWorker(store, routes)
-    bridge = Bridge(store, routes=routes, dns_worker=dns_worker)
+    bridge = Bridge(store, routes=routes, dns_worker=dns_worker, packet_engine=packet_engine)
 
     theme = store.snapshot()["theme"]
     bg_color = "#1f2023" if theme == "dark" else "#f3f4f6"
@@ -46,10 +48,15 @@ def run(
     )
     bridge.attach_window(window)
 
+    def initial_sync() -> None:
+        snapshot = store.snapshot()
+        routes.sync_sites(snapshot["sites"], force_resolve=True)
+        packet_engine.sync_apps(snapshot["apps"], routes.last_snapshot())
+
     def startup(win: webview.Window) -> None:
         if sync_on_start:
             threading.Thread(
-                target=lambda: routes.sync_sites(store.snapshot()["sites"], force_resolve=True),
+                target=initial_sync,
                 name="BypassWayInitialSync",
                 daemon=True,
             ).start()

@@ -8,13 +8,20 @@ version = "0.1.0"
 description = "Windows split-tunneling manager for websites and applications"
 readme = "README.md"
 license = "MIT"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license-files = [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE-LGPL-3.0.txt",
+    "LICENSE-PSUTIL-BSD-3.txt",
+]
 authors = [
     { name = "lyelye625" },
 ]
 requires-python = ">=3.11"
 dependencies = [
     "pywebview>=5.0",
+    "pydivert>=4.0",
+    "psutil>=7.0",
 ]
 
 [project.optional-dependencies]

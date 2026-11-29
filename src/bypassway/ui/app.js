@@ -145,10 +145,13 @@ function appsListMarkup() {
   return rows
     .map((a) => {
       const key = esc(a.path || a.executable);
+      const st = a.status || {};
+      const statusClass = st.state === "active" || st.state === "warn" || st.state === "error" ? `st-${st.state}` : "";
+      const subText = st.text ? `${a.executable} · ${st.text}` : a.executable;
       return (
         `<div class="row ${a.enabled ? "" : "off"}">` +
         `<div class="ico">${ic("app")}</div>` +
-        `<div class="nm"><b>${esc(a.name)}</b><small title="${esc(a.path)}">${esc(a.executable)}</small></div>` +
+        `<div class="nm"><b>${esc(a.name)}</b><small class="${statusClass}" title="${esc(a.path)}">${esc(subText)}</small></div>` +
         routeBtn(a.route, `data-app-route="${key}"`) +
         sw(a.enabled, `data-app-toggle="${key}"`) +
         `<button class="ib" type="button" data-app-del="${key}" title="Удалить">${ic("trash")}</button>` +
@@ -247,7 +250,7 @@ function renderSettingsView() {
       ["Программа", "BypassWay"],
       ["Версия", s.version || "0.1.0"],
       ["Лицензия", "MIT"],
-      ["Сторонние библиотеки", "pywebview"],
+      ["Сторонние библиотеки", "pywebview, PyDivert (WinDivert), psutil"],
     ]
       .map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`)
       .join("") +
@@ -396,23 +399,32 @@ const ACTIONS = {
         openModal(
           "Запущенные процессы",
           "",
-          '<p class="s">Получение списка запущенных процессов будет подключено на этапе интеграции системной маршрутизации.</p>',
+          '<p class="s">Подходящих запущенных процессов не найдено.</p>',
           '<button class="btn pri" type="button" data-act="close">Понятно</button>'
         );
         return;
       }
       const existing = new Set(ui.state.apps.map((a) => (a.path || a.executable).toLowerCase()));
+      const hasWindowed = list.some((p) => p.has_window);
       openModal(
         "Запущенные приложения",
         "",
-        `<input id="pq" class="field" placeholder="Поиск"><div id="pl">${list
-          .map(
-            (p) =>
-              `<label class="chk" data-p="${esc(p.name)} ${esc(p.path)}">` +
-              `<input type="checkbox" value="${esc(p.path)}">${esc(p.name)}` +
-              `${existing.has(p.path.toLowerCase()) ? "<small>уже добавлен</small>" : ""}</label>`
-          )
-          .join("")}</div>`,
+        `<input id="pq" class="field" placeholder="Поиск по названию, окну или пути">` +
+          `<label class="chk"><input type="checkbox" id="showBg" ${hasWindowed ? "" : "checked"}>Показать фоновые процессы</label>` +
+          `<div id="pl">${list
+            .map((p) => {
+              const title = p.window_title || p.executable;
+              const count = p.pid_count > 1 ? ` (${p.pid_count})` : "";
+              const searchKey = `${p.name} ${p.window_title || ""} ${p.executable} ${p.path}`;
+              const hidden = hasWindowed && !p.has_window ? "hid" : "";
+              return (
+                `<label class="chk ${hidden}" data-p="${esc(searchKey)}" data-bg="${p.has_window ? "0" : "1"}">` +
+                `<input type="checkbox" value="${esc(p.path)}">` +
+                `<span class="proc-lb"><b>${esc(p.name + count)}</b><small title="${esc(p.path)}">${esc(title)}</small></span>` +
+                `${existing.has(p.path.toLowerCase()) ? "<small>уже добавлен</small>" : ""}</label>`
+              );
+            })
+            .join("")}</div>`,
         CANCEL_BTN + '<button class="btn pri" type="button" data-act="doProcs">Добавить выбранные</button>'
       );
     } catch (e) {
@@ -561,20 +573,34 @@ document.addEventListener("click", async (e) => {
   }
 });
 
+function filterProcessModal() {
+  const pq = $("#pq");
+  const showBg = $("#showBg");
+  if (!pq) return;
+  const q = pq.value.trim().toLowerCase();
+  const includeBg = Boolean(showBg && showBg.checked);
+  document.querySelectorAll("#pl [data-p]").forEach((el) => {
+    const isBg = el.dataset.bg === "1";
+    const matchesQuery = !q || el.dataset.p.toLowerCase().includes(q);
+    el.classList.toggle("hid", (!includeBg && isBg) || !matchesQuery);
+  });
+}
+
 document.addEventListener("input", (e) => {
   if (e.target.id === "q") {
     ui.query = e.target.value;
     renderListOnly();
   }
   if (e.target.id === "pq") {
-    const q = e.target.value.toLowerCase();
-    document.querySelectorAll("#pl [data-p]").forEach((el) => {
-      el.classList.toggle("hid", !el.dataset.p.toLowerCase().includes(q));
-    });
+    filterProcessModal();
   }
 });
 
 document.addEventListener("change", async (e) => {
+  if (e.target.id === "showBg") {
+    filterProcessModal();
+    return;
+  }
   if (e.target.id === "dnsInterval") {
     try {
       await callApi("set_dns_settings", ui.state.dns.enabled, Number(e.target.value));

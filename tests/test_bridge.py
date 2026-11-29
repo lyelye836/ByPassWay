@@ -5,10 +5,12 @@ from pathlib import Path
 from bypassway.bridge import Bridge
 from bypassway.config import ConfigStore
 from bypassway.network import NetworkSnapshot
+from bypassway.packet_engine import PacketEngine
+from bypassway.processes import RunningProgram
 from bypassway.routes import BYPASSWAY_METRIC, RouteManager
 
 
-class _FakeBackend:
+class _FakeRouteBackend:
     def __init__(self, snapshot: NetworkSnapshot) -> None:
         self._snapshot = snapshot
 
@@ -36,6 +38,17 @@ class _FakeBackend:
         return None
 
 
+class _FakeDivert:
+    def open(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def recv(self):
+        raise OSError("closed")
+
+
 def _make_bridge(tmp_path: Path) -> Bridge:
     store = ConfigStore(data_dir=tmp_path)
     snap = NetworkSnapshot(
@@ -49,8 +62,28 @@ def _make_bridge(tmp_path: Path) -> Bridge:
         vpn_status="Обнаружен (TAP-Windows)",
         routes=(),
     )
-    routes = RouteManager(store, backend=_FakeBackend(snap), resolver=lambda d: ["93.184.216.34"])
-    return Bridge(store, routes=routes)
+    routes = RouteManager(store, backend=_FakeRouteBackend(snap), resolver=lambda d: ["93.184.216.34"])
+    packet_engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeDivert(),
+        conn_provider=lambda kind="inet": [],
+    )
+    sample_procs = [
+        RunningProgram(
+            name="Sample",
+            executable="sample.exe",
+            path=r"C:\Apps\sample.exe",
+            window_title="Sample Window",
+            pid_count=2,
+            has_window=True,
+        )
+    ]
+    return Bridge(
+        store,
+        routes=routes,
+        packet_engine=packet_engine,
+        process_lister=lambda: sample_procs,
+    )
 
 
 def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
@@ -90,13 +123,20 @@ def test_bridge_app_lifecycle(tmp_path: Path) -> None:
     exe.write_bytes(b"MZ")
     bridge = _make_bridge(tmp_path)
 
+    procs = bridge.list_running_processes()
+    assert procs["ok"] is True
+    assert procs["processes"][0]["executable"] == "sample.exe"
+    assert procs["processes"][0]["pid_count"] == 2
+
     res = bridge.add_app(str(exe), "direct")
     assert res["ok"] is True
     assert len(res["state"]["apps"]) == 1
+    assert res["state"]["apps"][0]["status"]["state"] == "active"
 
     res = bridge.set_app_route(str(exe), "vpn")
     assert res["ok"] is True
     assert res["state"]["apps"][0]["route"] == "vpn"
+    assert res["state"]["apps"][0]["status"]["state"] == "vpn"
 
     res = bridge.toggle_app(str(exe))
     assert res["ok"] is True
@@ -105,3 +145,4 @@ def test_bridge_app_lifecycle(tmp_path: Path) -> None:
     res = bridge.remove_app(str(exe))
     assert res["ok"] is True
     assert res["state"]["apps"] == []
+    bridge.shutdown()

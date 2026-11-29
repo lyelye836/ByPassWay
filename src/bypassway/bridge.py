@@ -6,6 +6,8 @@ from typing import Any, Callable
 
 from bypassway import __version__
 from bypassway.config import RECOMMENDED_SITES, ConfigStore
+from bypassway.packet_engine import PacketEngine
+from bypassway.processes import RunningProgram, list_running_programs
 from bypassway.routes import DnsRefreshWorker, RouteManager, is_admin
 
 
@@ -17,10 +19,14 @@ class Bridge:
         store: ConfigStore,
         routes: RouteManager | None = None,
         dns_worker: DnsRefreshWorker | None = None,
+        packet_engine: PacketEngine | None = None,
+        process_lister: Callable[[], list[RunningProgram]] | None = None,
     ) -> None:
         self._store = store
         self._routes = routes or RouteManager(store)
         self._dns_worker = dns_worker
+        self._packet_engine = packet_engine or PacketEngine(store)
+        self._process_lister = process_lister or list_running_programs
         self._window: Any = None
 
     def attach_window(self, window: Any) -> None:
@@ -29,11 +35,19 @@ class Bridge:
     def _state_payload(self, *, refresh_network: bool = False) -> dict[str, Any]:
         state = self._store.snapshot()
         snap = self._routes.refresh_snapshot() if refresh_network else self._routes.last_snapshot()
-        statuses = self._routes.site_statuses()
+
+        site_statuses = self._routes.site_statuses()
         for site in state["sites"]:
-            st = statuses.get(site["domain"])
+            st = site_statuses.get(site["domain"])
             if st is not None:
                 site["status"] = st
+
+        app_statuses = self._packet_engine.app_statuses()
+        for app in state["apps"]:
+            key = os.path.normcase(str(app.get("path") or app.get("executable") or ""))
+            st = app_statuses.get(key)
+            if st is not None:
+                app["status"] = st
 
         state["version"] = __version__
         state["data_dir"] = str(self._store.data_dir)
@@ -57,12 +71,17 @@ class Bridge:
     def _sync_sites_now(self, *, force_resolve: bool = False) -> dict[str, object]:
         return self._routes.sync_sites(self._store.snapshot()["sites"], force_resolve=force_resolve)
 
+    def _sync_apps_now(self, *, reconnect: bool = False) -> None:
+        snap = self._routes.last_snapshot()
+        self._packet_engine.sync_apps(self._store.snapshot()["apps"], snap, reconnect=reconnect)
+
     def get_state(self) -> dict[str, Any]:
         return self._handle(lambda: {"state": self._state_payload(refresh_network=True)})
 
     def refresh_network(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._sync_sites_now(force_resolve=False)
+            self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload(refresh_network=False)}
 
         return self._handle(action)
@@ -139,6 +158,7 @@ class Bridge:
     def add_app(self, path: str, route: str = "direct") -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.add_app(path, route, must_exist=True)
+            self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
@@ -152,6 +172,8 @@ class Bridge:
                     added += 1
                 except ValueError:
                     continue
+            if added:
+                self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload(), "added": added}
 
         return self._handle(action)
@@ -159,6 +181,7 @@ class Bridge:
     def toggle_app(self, app_path: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.toggle_app(app_path)
+            self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
@@ -166,6 +189,7 @@ class Bridge:
     def set_app_route(self, app_path: str, route: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_app_route(app_path, route)
+            self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
@@ -173,12 +197,29 @@ class Bridge:
     def remove_app(self, app_path: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.remove_app(app_path)
+            self._sync_apps_now(reconnect=False)
             return {"state": self._state_payload()}
 
         return self._handle(action)
 
     def list_running_processes(self) -> dict[str, Any]:
-        return {"ok": True, "processes": []}
+        def action() -> dict[str, Any]:
+            programs = self._process_lister()
+            return {
+                "processes": [
+                    {
+                        "name": p.name,
+                        "executable": p.executable,
+                        "path": p.path,
+                        "window_title": p.window_title,
+                        "pid_count": p.pid_count,
+                        "has_window": p.has_window,
+                    }
+                    for p in programs
+                ]
+            }
+
+        return self._handle(action)
 
     def set_dns_settings(self, enabled: bool, interval_minutes: int) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -256,6 +297,7 @@ class Bridge:
     def shutdown(self) -> None:
         if self._dns_worker is not None:
             self._dns_worker.stop()
+        self._packet_engine.stop()
         self._routes.cleanup()
 
     def request_quit(self) -> dict[str, Any]:
