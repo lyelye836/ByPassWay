@@ -9,6 +9,10 @@ const ICONS = {
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   diag: '<path d="M2 8h3l2-4.5 2.5 9L11.5 8H14"/>',
+  winMin: '<path d="M3 8h10"/>',
+  winMax: '<rect x="3" y="3" width="10" height="10" rx="1"/>',
+  winRestore: '<rect x="3" y="5" width="8" height="8" rx="1"/><path d="M5.5 5V3.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H11"/>',
+  winClose: '<path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/>',
 };
 
 const LOGO_SVG =
@@ -73,9 +77,31 @@ async function callApi(method, ...args) {
   return res;
 }
 
+function renderTitlebar() {
+  const tb = $("#titlebar");
+  const edges = $("#resizeEdges");
+  const isCustom = ui.state.titlebar_mode === "custom";
+  if (tb) tb.hidden = !isCustom;
+  if (edges) edges.hidden = !isCustom;
+  if (!isCustom) return;
+
+  const isMax = document.documentElement.dataset.maximized === "true";
+  const minBtn = $('[data-win="min"]');
+  const maxBtn = $('[data-win="max"]');
+  const closeBtn = $('[data-win="close"]');
+  if (minBtn) minBtn.innerHTML = ic("winMin");
+  if (maxBtn) {
+    maxBtn.innerHTML = ic(isMax ? "winRestore" : "winMax");
+    maxBtn.title = isMax ? "Восстановить" : "Развернуть";
+  }
+  if (closeBtn) closeBtn.innerHTML = ic("winClose");
+}
+
 function applyState(next) {
   ui.state = next;
   document.documentElement.dataset.theme = next.theme || "light";
+  document.documentElement.dataset.titlebar = next.titlebar_mode || "native";
+  renderTitlebar();
 }
 
 function toast(message) {
@@ -760,6 +786,18 @@ document.addEventListener("click", async (e) => {
   }
   if (btn.id === "theme") return ACTIONS.toggleTheme();
   if (btn.id === "quit") return ACTIONS.quit();
+  if (d.win) {
+    const bridge = api();
+    if (!bridge) return;
+    if (d.win === "min") await bridge.window_minimize();
+    else if (d.win === "max") {
+      const res = await bridge.window_toggle_maximize();
+      if (res && typeof res.maximized === "boolean") {
+        window.setMaximizedState(res.maximized);
+      }
+    } else if (d.win === "close") await bridge.window_close();
+    return;
+  }
 
   if (btn.disabled) return;
   btn.disabled = true;
@@ -910,6 +948,39 @@ window.onWindowCloseRequested = () => {
       '<button class="btn pri" type="button" data-act="doQuit">Выйти</button>'
   );
 };
+
+window.setMaximizedState = (maximized) => {
+  document.documentElement.dataset.maximized = maximized ? "true" : "false";
+  renderTitlebar();
+};
+
+const tbDrag = $("#tbDrag");
+if (tbDrag) {
+  tbDrag.addEventListener("mousedown", (e) => {
+    if (e.button === 0 && e.detail === 1 && api() && api().window_hit_drag) {
+      api().window_hit_drag(2);
+    }
+  });
+  tbDrag.addEventListener("dblclick", async (e) => {
+    if (e.button === 0 && api() && api().window_toggle_maximize) {
+      const res = await api().window_toggle_maximize();
+      if (res && typeof res.maximized === "boolean") {
+        window.setMaximizedState(res.maximized);
+      }
+    }
+  });
+}
+
+const resizeEdges = $("#resizeEdges");
+if (resizeEdges) {
+  resizeEdges.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    const edge = e.target.closest("[data-hit]");
+    if (edge && api() && api().window_hit_drag) {
+      api().window_hit_drag(Number(edge.dataset.hit));
+    }
+  });
+}
 
 if (api()) {
   init();

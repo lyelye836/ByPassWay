@@ -28,6 +28,7 @@
 - **С чем работает:** VPN-клиенты с виртуальным сетевым адаптером (OpenVPN, TAP, TUN, Wintun), которые не блокируют прямой трафик на физический шлюз.
 - **Kill Switch:** должен быть **выключен** (или настроен на разрешение прямого трафика) — строгий Kill Switch блокирует любые соединения мимо VPN-туннеля (в том числе профиль `0.0.0.0/0` в WireGuard для Windows).
 - **Ограничения:** браузерные расширения-VPN и клиенты в режиме только системного HTTP/SOCKS5-прокси (без TUN-адаптера) не перенаправляются на уровне маршрутов или WinDivert.
+- **Проверено на практике:** тестирование проводилось на VPN **hidemy.name** — всё успешно работало.
 
 ### Запуск из исходников
 
@@ -118,6 +119,7 @@ Desktop utility for Windows to route selected websites and applications directly
 - **Supported setups:** VPN clients using a virtual network adapter (OpenVPN, TAP, TUN, Wintun) that allow direct traffic to the physical gateway.
 - **Kill Switch:** must be **disabled** (or configured to allow direct traffic) — a strict firewall Kill Switch blocks all connections outside the VPN tunnel (including full-tunnel `0.0.0.0/0` profiles in WireGuard for Windows).
 - **Limitations:** browser VPN extensions and proxy-only clients (system HTTP/SOCKS5 proxy without a TUN adapter) cannot be bypassed via host routes or WinDivert.
+- **Tested on:** tested with **hidemy.name** VPN — everything worked successfully.
 
 ### Getting Started
 

@@ -254,3 +254,45 @@ def test_bridge_subdomains_discovery_quic_and_reconnect(tmp_path: Path) -> None:
     rec_res = bridge.reconnect_apps()
     assert rec_res["ok"] is True
     bridge.shutdown()
+
+
+def test_bridge_titlebar_mode_and_window_actions(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    routes = RouteManager(
+        store,
+        backend=_FakeRouteBackend(
+            NetworkSnapshot(
+                gateway="192.168.1.1",
+                interface_index=1,
+                interface_luid=100,
+                adapter_name="Eth",
+                local_ip="192.168.1.2",
+                local_ip6=None,
+                vpn_interfaces=(),
+                vpn_status="Не обнаружен",
+                routes=(),
+            )
+        ),
+        resolver=lambda _d: ["93.184.216.34"],
+    )
+    bridge = Bridge(
+        store,
+        routes=routes,
+        packet_engine=PacketEngine(store, divert_factory=lambda *a, **kw: _FakeDivert(), conn_provider=lambda kind="inet": []),
+        autostart_checker=lambda: False,
+        titlebar_mode="custom",
+    )
+    events: list[tuple[str, int | None]] = []
+
+    def on_win(action: str, hit: int | None) -> dict[str, object]:
+        events.append((action, hit))
+        return {"maximized": action == "toggle_maximize"}
+
+    bridge.attach_callbacks(on_window_action=on_win)
+    assert bridge.get_state()["state"]["titlebar_mode"] == "custom"
+    assert bridge.window_minimize()["ok"] is True
+    assert bridge.window_toggle_maximize() == {"ok": True, "maximized": True}
+    assert bridge.window_hit_drag(2)["ok"] is True
+    assert bridge.window_close()["ok"] is True
+    assert events == [("minimize", None), ("toggle_maximize", None), ("hit_drag", 2), ("close", None)]
+    bridge.shutdown()

@@ -6,7 +6,7 @@ import re
 import sys
 
 from bypassway import __version__
-from bypassway.main import _icon_path, _ui_dir
+from bypassway.main import _default_titlebar_mode, _icon_path, _ui_dir
 
 
 def test_version_matches_pyproject_and_changelog() -> None:
@@ -52,9 +52,22 @@ def test_settings_and_about_fields() -> None:
     index_html = (ui / "index.html").read_text(encoding="utf-8")
     app_js = (ui / "app.js").read_text(encoding="utf-8")
     assert 'id="folder"' not in index_html
+    assert 'id="titlebar"' in index_html
+    assert 'id="resizeEdges"' in index_html
     assert "Открыть папку" not in app_js
     assert "Права администратора" not in app_js
     assert "Сторонние /32 маршруты" not in app_js
     assert "Сторонние библиотеки" not in app_js
     assert '["Разработчик", "lyelye625"]' in app_js
+
+
+def test_default_titlebar_mode_reads_frozen_marker(monkeypatch, tmp_path: Path) -> None:
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "titlebar_mode.txt").write_bytes(b"\xef\xbb\xbfcustom")
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert _default_titlebar_mode() == "custom"
+
+    (assets_dir / "titlebar_mode.txt").write_text("invalid", encoding="utf-8")
+    assert _default_titlebar_mode() == "custom"
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,22 @@ from bypassway.system import SingleInstanceGuard, is_admin, relaunch_as_admin
 from bypassway.tray import TrayController
 
 
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+_DWMWA_WINDOW_CORNER_PREFERENCE = 33
+_DWMWA_CAPTION_COLOR = 35
+_DWMWA_TEXT_COLOR = 36
+_DWMWCP_DONOTROUND = 1
+_DWMWCP_ROUND = 2
+_WM_NCLBUTTONDOWN = 0x00A1
+_ALLOWED_HIT_CODES = frozenset({2, 10, 11, 12, 13, 14, 15, 16, 17})
+
+# COLORREF uses 0x00BBGGRR byte order matching --bg and --tx in ui/style.css.
+_NATIVE_TITLEBAR_PALETTE: dict[str, tuple[int, int, int]] = {
+    "dark": (0x0023201F, 0x00ECECEC, 1),
+    "light": (0x00F6F4F3, 0x00242120, 0),
+}
+
+
 def _icon_path() -> Path | None:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
     candidate = base / "assets" / "bypassway.ico"
@@ -30,6 +47,83 @@ def _ui_dir() -> Path:
     return Path(__file__).resolve().parent / "ui"
 
 
+def _default_titlebar_mode() -> str:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+    marker = base / "assets" / "titlebar_mode.txt"
+    if marker.is_file():
+        val = marker.read_text(encoding="utf-8-sig").strip().lower()
+        if val in {"custom", "native"}:
+            return val
+    return "custom"
+
+
+def _set_dwm_attr(hwnd: int, attr: int, value: int) -> None:
+    try:
+        val = ctypes.c_int(value)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            ctypes.c_void_p(hwnd),
+            ctypes.c_uint(attr),
+            ctypes.byref(val),
+            ctypes.sizeof(val),
+        )
+    except (AttributeError, OSError):
+        pass
+
+
+def _sync_maximized_bounds(form: Any) -> None:
+    try:
+        from System.Drawing import Rectangle
+        from System.Windows.Forms import Screen
+
+        scr = Screen.FromControl(form)
+        wa = scr.WorkingArea
+        sb = scr.Bounds
+        form.MaximizedBounds = Rectangle(wa.X - sb.X, wa.Y - sb.Y, wa.Width, wa.Height)
+    except Exception:
+        pass
+
+
+def _apply_window_chrome(window: Any, theme: str, titlebar_mode: str) -> None:
+    form = getattr(window, "native", None)
+    if form is None:
+        return
+
+    def apply_on_ui() -> None:
+        if getattr(form, "IsDisposed", False) or getattr(form, "Disposing", False):
+            return
+        try:
+            from System.Drawing import ColorTranslator
+            from System.Windows.Forms import FormWindowState
+
+            form.BackColor = ColorTranslator.FromHtml("#1f2023" if theme == "dark" else "#f3f4f6")
+            hwnd = int(form.Handle.ToInt64())
+            is_max = form.WindowState == FormWindowState.Maximized
+            if titlebar_mode == "custom":
+                _sync_maximized_bounds(form)
+                _set_dwm_attr(
+                    hwnd,
+                    _DWMWA_WINDOW_CORNER_PREFERENCE,
+                    _DWMWCP_DONOTROUND if is_max else _DWMWCP_ROUND,
+                )
+            else:
+                caption_bgr, text_bgr, dark_flag = _NATIVE_TITLEBAR_PALETTE["dark" if theme == "dark" else "light"]
+                _set_dwm_attr(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, dark_flag)
+                _set_dwm_attr(hwnd, _DWMWA_CAPTION_COLOR, caption_bgr)
+                _set_dwm_attr(hwnd, _DWMWA_TEXT_COLOR, text_bgr)
+        except Exception:
+            pass
+
+    try:
+        if getattr(form, "InvokeRequired", False):
+            from System import Action
+
+            form.BeginInvoke(Action(apply_on_ui))
+        else:
+            apply_on_ui()
+    except Exception:
+        pass
+
+
 def run(
     on_ready: Callable[[webview.Window], None] | None = None,
     *,
@@ -38,9 +132,17 @@ def run(
     single_instance: bool = True,
     enable_tray: bool = True,
     start_minimized: bool = False,
+    titlebar_mode: str | None = None,
 ) -> None:
+    mode = titlebar_mode if titlebar_mode in {"native", "custom"} else _default_titlebar_mode()
+
     if elevate and os.environ.get("BYPASSWAY_NO_ELEVATE") != "1" and not is_admin():
-        if relaunch_as_admin(["--elevated", *(["--minimized"] if start_minimized else [])]):
+        relaunch_args = ["--elevated"]
+        if start_minimized:
+            relaunch_args.append("--minimized")
+        if titlebar_mode in {"native", "custom"}:
+            relaunch_args.extend(["--titlebar", mode])
+        if relaunch_as_admin(relaunch_args):
             return
 
     guard = SingleInstanceGuard() if single_instance else None
@@ -51,7 +153,13 @@ def run(
     routes = RouteManager(store)
     packet_engine = PacketEngine(store)
     dns_worker = DnsRefreshWorker(store, routes)
-    bridge = Bridge(store, routes=routes, dns_worker=dns_worker, packet_engine=packet_engine)
+    bridge = Bridge(
+        store,
+        routes=routes,
+        dns_worker=dns_worker,
+        packet_engine=packet_engine,
+        titlebar_mode=mode,
+    )
 
     theme = store.snapshot()["theme"]
     bg_color = "#1f2023" if theme == "dark" else "#f3f4f6"
@@ -66,6 +174,8 @@ def run(
         height=640,
         min_size=(460, 420),
         hidden=start_minimized,
+        frameless=(mode == "custom"),
+        easy_drag=False,
         background_color=bg_color,
     )
     bridge.attach_window(main_window)
@@ -92,9 +202,60 @@ def run(
         ).start()
 
     def on_state_changed(state: dict[str, Any]) -> None:
+        _apply_window_chrome(main_window, str(state.get("theme") or "light"), mode)
         if tray is not None:
             tray.update_state(state)
         refresh_main_async(state)
+
+    def handle_window_action(action: str, hit_code: int | None) -> dict[str, Any]:
+        form = getattr(main_window, "native", None)
+        if form is None:
+            return {}
+        done = threading.Event()
+        result: dict[str, Any] = {}
+
+        def run_action() -> None:
+            try:
+                from System.Windows.Forms import Cursor, FormWindowState
+
+                if action == "minimize":
+                    form.WindowState = FormWindowState.Minimized
+                elif action == "toggle_maximize":
+                    if form.WindowState == FormWindowState.Maximized:
+                        form.WindowState = FormWindowState.Normal
+                        result["maximized"] = False
+                    else:
+                        _sync_maximized_bounds(form)
+                        form.WindowState = FormWindowState.Maximized
+                        result["maximized"] = True
+                    _apply_window_chrome(main_window, store.snapshot()["theme"], mode)
+                elif action == "close":
+                    form.Close()
+                elif action == "hit_drag" and hit_code in _ALLOWED_HIT_CODES:
+                    hwnd = int(form.Handle.ToInt64())
+                    pos = Cursor.Position
+                    lparam = ((int(pos.Y) & 0xFFFF) << 16) | (int(pos.X) & 0xFFFF)
+                    ctypes.windll.user32.ReleaseCapture()
+                    ctypes.windll.user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, int(hit_code), lparam)
+            except Exception:
+                pass
+            finally:
+                done.set()
+
+        try:
+            if getattr(form, "InvokeRequired", False):
+                from System import Action
+
+                if action == "hit_drag":
+                    form.BeginInvoke(Action(run_action))
+                    return {}
+                form.Invoke(Action(run_action))
+                done.wait(2.0)
+            else:
+                run_action()
+        except Exception:
+            pass
+        return result
 
     def _finish_quit() -> None:
         bridge.shutdown()
@@ -113,7 +274,6 @@ def run(
             shutting_down = True
             force_quit = True
 
-        # Hide window immediately so exit feels instantaneous instead of appearing frozen.
         if tray is not None:
             tray.hide_popup()
         if from_ui_thread and getattr(main_window, "native", None) is not None:
@@ -131,7 +291,6 @@ def run(
                 pass
 
         if from_ui_thread:
-            # Never block WinForms OnFormClosing or destroy windows re-entrantly on the UI thread.
             threading.Thread(target=_finish_quit, name="BypassWayShutdown", daemon=False).start()
         else:
             _finish_quit()
@@ -139,7 +298,10 @@ def run(
     def relaunch_elevated() -> bool:
         if guard is not None:
             guard.release()
-        launched = relaunch_as_admin(["--elevated"])
+        args = ["--elevated"]
+        if titlebar_mode in {"native", "custom"}:
+            args.extend(["--titlebar", mode])
+        launched = relaunch_as_admin(args)
         if launched:
             quit_app()
             return True
@@ -166,12 +328,14 @@ def run(
             on_quit=quit_app,
             on_relaunch_admin=relaunch_elevated,
             on_state_changed=on_state_changed,
+            on_window_action=handle_window_action,
         )
     else:
         bridge.attach_callbacks(
             on_quit=quit_app,
             on_relaunch_admin=relaunch_elevated,
             on_state_changed=on_state_changed,
+            on_window_action=handle_window_action,
         )
 
     def on_main_closing() -> bool | None:
@@ -202,17 +366,41 @@ def run(
             tray.update_state(snapshot)
         refresh_main_async()
 
+    def on_main_shown() -> None:
+        _apply_window_chrome(main_window, store.snapshot()["theme"], mode)
+
+    def on_main_maximized() -> None:
+        _apply_window_chrome(main_window, store.snapshot()["theme"], mode)
+        if mode == "custom":
+            threading.Thread(
+                target=lambda: _safe_eval(main_window, "window.setMaximizedState && window.setMaximizedState(true)"),
+                daemon=True,
+            ).start()
+
+    def on_main_restored() -> None:
+        _apply_window_chrome(main_window, store.snapshot()["theme"], mode)
+        if mode == "custom":
+            threading.Thread(
+                target=lambda: _safe_eval(main_window, "window.setMaximizedState && window.setMaximizedState(false)"),
+                daemon=True,
+            ).start()
+
     def on_main_loaded() -> None:
+        _apply_window_chrome(main_window, store.snapshot()["theme"], mode)
         if tray is not None and start_minimized:
             tray.suspend_if_hidden()
             timer = threading.Timer(0.8, tray.suspend_if_hidden)
             timer.daemon = True
             timer.start()
 
+    main_window.events.shown += on_main_shown
+    main_window.events.maximized += on_main_maximized
+    main_window.events.restored += on_main_restored
     main_window.events.loaded += on_main_loaded
 
     def startup(win: webview.Window) -> None:
         win.events.shown.wait(10)
+        _apply_window_chrome(win, store.snapshot()["theme"], mode)
         if tray is not None:
             tray.setup()
         if guard is not None and tray is not None:
@@ -257,10 +445,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--no-elevate", action="store_true", help="Do not request administrator elevation on start")
     parser.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--minimized", action="store_true", help="Start hidden in the system tray")
+    parser.add_argument(
+        "--titlebar",
+        choices=("native", "custom"),
+        default=None,
+        help="Window titlebar style: native (themed Windows titlebar) or custom (frameless)",
+    )
     args = parser.parse_args(argv)
 
     should_elevate = not args.no_elevate and not args.elevated
-    run(elevate=should_elevate, start_minimized=args.minimized)
+    run(elevate=should_elevate, start_minimized=args.minimized, titlebar_mode=args.titlebar)
 
 
 if __name__ == "__main__":

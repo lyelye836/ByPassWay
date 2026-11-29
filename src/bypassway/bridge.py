@@ -28,6 +28,7 @@ class Bridge:
         autostart_checker: Callable[[], bool] | None = None,
         domain_diagnoser: Callable[[str, RouteManager], dict[str, Any]] | None = None,
         domain_discoverer: Callable[..., DiscoveryResult] | None = None,
+        titlebar_mode: str = "custom",
     ) -> None:
         self._store = store
         self._routes = routes or RouteManager(store)
@@ -38,6 +39,7 @@ class Bridge:
         self._autostart_checker = autostart_checker or is_autostart_enabled
         self._domain_diagnoser = domain_diagnoser or diagnose_domain
         self._domain_discoverer = domain_discoverer or discover_related_domains
+        self._titlebar_mode = titlebar_mode if titlebar_mode in {"native", "custom"} else "custom"
 
         self._packet_engine.set_dns_callback(self._on_dns_discovered)
         if self._dns_worker is not None:
@@ -50,6 +52,7 @@ class Bridge:
         self._on_quit: Callable[[], None] | None = None
         self._on_relaunch_admin: Callable[[], bool] | None = None
         self._on_state_changed: Callable[[dict[str, Any]], None] | None = None
+        self._on_window_action: Callable[[str, int | None], dict[str, Any]] | None = None
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -63,6 +66,7 @@ class Bridge:
         on_quit: Callable[[], None] | None = None,
         on_relaunch_admin: Callable[[], bool] | None = None,
         on_state_changed: Callable[[dict[str, Any]], None] | None = None,
+        on_window_action: Callable[[str, int | None], dict[str, Any]] | None = None,
     ) -> None:
         self._on_show_main = on_show_main
         self._on_hide_main = on_hide_main
@@ -70,6 +74,7 @@ class Bridge:
         self._on_quit = on_quit
         self._on_relaunch_admin = on_relaunch_admin
         self._on_state_changed = on_state_changed
+        self._on_window_action = on_window_action
 
     def _state_payload(self, *, refresh_network: bool = False) -> dict[str, Any]:
         state = self._store.snapshot()
@@ -94,6 +99,7 @@ class Bridge:
             pass
 
         state["version"] = __version__
+        state["titlebar_mode"] = self._titlebar_mode
         state["data_dir"] = str(self._store.data_dir)
         state["recommended"] = RECOMMENDED_SITES
         state["network"] = {
@@ -495,4 +501,28 @@ class Bridge:
         self.shutdown()
         if self._window is not None:
             self._window.destroy()
+        return {"ok": True}
+
+    def window_minimize(self) -> dict[str, Any]:
+        if self._on_window_action is not None:
+            return {"ok": True, **self._on_window_action("minimize", None)}
+        if self._window is not None:
+            self._window.minimize()
+        return {"ok": True}
+
+    def window_toggle_maximize(self) -> dict[str, Any]:
+        if self._on_window_action is not None:
+            return {"ok": True, **self._on_window_action("toggle_maximize", None)}
+        return {"ok": True, "maximized": False}
+
+    def window_close(self) -> dict[str, Any]:
+        if self._on_window_action is not None:
+            return {"ok": True, **self._on_window_action("close", None)}
+        if self._window is not None:
+            self._window.destroy()
+        return {"ok": True}
+
+    def window_hit_drag(self, hit_code: int) -> dict[str, Any]:
+        if self._on_window_action is not None:
+            return {"ok": True, **self._on_window_action("hit_drag", int(hit_code))}
         return {"ok": True}

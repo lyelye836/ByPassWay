@@ -1,5 +1,7 @@
 param(
-    [ValidateSet('Portable', 'SingleFile', 'All')][string]$Target = 'All'
+    [ValidateSet('Portable', 'SingleFile', 'All')][string]$Target = 'All',
+    [ValidateSet('native', 'custom')][string]$TitlebarMode = 'custom',
+    [string]$ExeName = 'BypassWay'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,17 +42,23 @@ $NoticeFiles = @(
     'LICENSE-PSUTIL-BSD-3.txt'
 )
 
+$ModeAssetDir = Join-Path $WorkRoot "mode_$TitlebarMode"
+New-Item -ItemType Directory -Path $ModeAssetDir -Force | Out-Null
+$ModeMarker = Join-Path $ModeAssetDir 'titlebar_mode.txt'
+[System.IO.File]::WriteAllText($ModeMarker, $TitlebarMode, [System.Text.UTF8Encoding]::new($false))
+
 $CommonArgs = @(
     '-m', 'PyInstaller',
     '--noconfirm',
     '--clean',
     '--windowed',
-    '--name', 'BypassWay',
+    '--name', $ExeName,
     '--paths', (Join-Path $RepoRoot 'src'),
     '--icon', (Join-Path $RepoRoot 'assets\bypassway.ico'),
     '--add-data', "$(Join-Path $RepoRoot 'src\bypassway\ui');bypassway/ui",
     '--add-data', "$(Join-Path $RepoRoot 'assets\bypassway.ico');assets",
     '--add-data', "$(Join-Path $RepoRoot 'assets\bypassway.png');assets",
+    '--add-data', "$ModeMarker;assets",
     '--collect-binaries', 'pydivert',
     '--collect-data', 'webview',
     '--specpath', $WorkRoot,
@@ -75,18 +83,18 @@ if ($Target -in @('Portable', 'All')) {
 
 if ($Target -in @('SingleFile', 'All')) {
     $SingleDist = Join-Path $DistRoot 'single'
-    $SingleWork = Join-Path $WorkRoot 'single'
+    $SingleWork = Join-Path $WorkRoot "single_$ExeName"
     & $VenvPython @CommonArgs --onefile --distpath $SingleDist --workpath $SingleWork
     if ($LASTEXITCODE -ne 0) { throw 'Single-file build failed.' }
 
-    $PackageDir = Join-Path $SingleDist 'package'
+    $PackageDir = Join-Path $SingleDist "package_$ExeName"
     New-Item -ItemType Directory -Path $PackageDir -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $SingleDist 'BypassWay.exe') -Destination $PackageDir -Force
+    Copy-Item -LiteralPath (Join-Path $SingleDist "$ExeName.exe") -Destination $PackageDir -Force
     foreach ($file in $NoticeFiles) {
         Copy-Item -LiteralPath $file -Destination $PackageDir -Force
     }
-    $SingleZip = Join-Path $DistRoot "BypassWay-v$Version-windows-single-file.zip"
+    $SingleZip = Join-Path $DistRoot "$ExeName-v$Version-windows-single-file.zip"
     Compress-Archive -Path (Join-Path $PackageDir '*') -DestinationPath $SingleZip -Force
-    Write-Host "Single-file executable: $SingleDist\BypassWay.exe"
+    Write-Host "Single-file executable: $SingleDist\$ExeName.exe"
     Write-Host "Single-file archive:    $SingleZip"
 }

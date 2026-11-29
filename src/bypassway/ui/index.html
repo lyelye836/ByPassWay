@@ -7,15 +7,35 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div class="app">
-  <aside>
-    <div class="brand"><i id="logo"></i><span class="lb">BypassWay</span></div>
-    <div id="nav"></div>
-    <div class="sp"></div>
-    <button class="foot" id="theme" type="button"></button>
-    <button class="foot" id="quit" type="button" title="Выйти из BypassWay"></button>
-  </aside>
-  <main id="main"></main>
+<div class="shell" id="shell">
+  <header id="titlebar" class="titlebar" hidden>
+    <div class="tb-drag" id="tbDrag"></div>
+    <div class="tb-btns">
+      <button class="tb-btn" type="button" data-win="min" title="Свернуть" aria-label="Свернуть"></button>
+      <button class="tb-btn" type="button" data-win="max" title="Развернуть" aria-label="Развернуть"></button>
+      <button class="tb-btn close" type="button" data-win="close" title="Закрыть" aria-label="Закрыть"></button>
+    </div>
+  </header>
+  <div class="app">
+    <aside>
+      <div class="brand"><i id="logo"></i><span class="lb">BypassWay</span></div>
+      <div id="nav"></div>
+      <div class="sp"></div>
+      <button class="foot" id="theme" type="button"></button>
+      <button class="foot" id="quit" type="button" title="Выйти из BypassWay"></button>
+    </aside>
+    <main id="main"></main>
+  </div>
+</div>
+<div class="resize-edges" id="resizeEdges" hidden>
+  <div class="re re-n" data-hit="12"></div>
+  <div class="re re-s" data-hit="15"></div>
+  <div class="re re-w" data-hit="10"></div>
+  <div class="re re-e" data-hit="11"></div>
+  <div class="re re-nw" data-hit="13"></div>
+  <div class="re re-ne" data-hit="14"></div>
+  <div class="re re-sw" data-hit="16"></div>
+  <div class="re re-se" data-hit="17"></div>
 </div>
 <dialog id="modal" class="md"></dialog>
 <script src="app.js"></script>
