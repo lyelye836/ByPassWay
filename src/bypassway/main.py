@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import ctypes
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import sys
 import threading
+import traceback
 from typing import Any, Callable
 
 import webview
@@ -150,6 +153,7 @@ def run(
         return
 
     store = ConfigStore()
+    _install_crash_handlers(store.data_dir)
     routes = RouteManager(store)
     packet_engine = PacketEngine(store)
     dns_worker = DnsRefreshWorker(store, routes)
@@ -422,15 +426,70 @@ def run(
     if icon is not None:
         start_kwargs["icon"] = str(icon)
 
-    try:
-        webview.start(**start_kwargs)
-    finally:
-        force_quit = True
+    def _atexit_cleanup() -> None:
         bridge.shutdown()
         if tray is not None:
             tray.dispose()
         if guard is not None:
             guard.release()
+
+    atexit.register(_atexit_cleanup)
+
+    try:
+        webview.start(**start_kwargs)
+    finally:
+        force_quit = True
+        _atexit_cleanup()
+
+
+def _write_crash_log(data_dir: Path, source: str, exc_type: Any, exc_value: Any, exc_tb: Any) -> None:
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        body = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        with (data_dir / "crash.log").open("a", encoding="utf-8") as fh:
+            fh.write(f"[{stamp}] ({source})\n{body}\n")
+    except Exception:
+        pass
+
+
+def _install_crash_handlers(data_dir: Path) -> None:
+    orig_sys = sys.excepthook
+    orig_thread = threading.excepthook
+
+    def handle_sys(exc_type: Any, exc_value: Any, exc_tb: Any) -> None:
+        _write_crash_log(data_dir, "sys.excepthook", exc_type, exc_value, exc_tb)
+        if orig_sys is not None:
+            try:
+                orig_sys(exc_type, exc_value, exc_tb)
+            except Exception:
+                pass
+
+    def handle_thread(args: threading.ExceptHookArgs) -> None:
+        name = getattr(args.thread, "name", "thread")
+        _write_crash_log(data_dir, f"thread:{name}", args.exc_type, args.exc_value, args.exc_traceback)
+        if orig_thread is not None:
+            try:
+                orig_thread(args)
+            except Exception:
+                pass
+
+    sys.excepthook = handle_sys
+    threading.excepthook = handle_thread
+
+    try:
+        from System.Windows.Forms import Application, UnhandledExceptionMode
+
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException)
+
+        def on_ui_exception(_sender: Any, event_args: Any) -> None:
+            exc = getattr(event_args, "Exception", None)
+            if exc is not None:
+                _write_crash_log(data_dir, "winforms.ui", type(exc), exc, None)
+
+        Application.ThreadException += on_ui_exception
+    except Exception:
+        pass
 
 
 def _safe_eval(window: Any, script: str) -> None:

@@ -381,6 +381,8 @@ def _read_dns_name(packet: bytes, offset: int) -> tuple[str, int]:
             if pos + 1 >= len(packet):
                 raise ValueError("Некорректный указатель DNS")
             ptr = ((length & 0x3F) << 8) | packet[pos + 1]
+            if ptr >= len(packet):
+                raise ValueError("Указатель DNS вне границ пакета")
             if end_offset is None:
                 end_offset = pos + 2
             pos = ptr
@@ -482,6 +484,21 @@ def parse_dns_packet_with_question(packet: bytes) -> tuple[str, DnsQueryResult] 
     return _parse_dns_packet(packet, expected_txid=None)
 
 
+def parse_dns_query_packet(packet: bytes) -> tuple[int, str] | None:
+    """Parse an outbound DNS UDP query packet into (txid, lowercase_qname)."""
+    if len(packet) < 12:
+        return None
+    txid, flags, qdcount, _, _, _ = struct.unpack("!HHHHHH", packet[:12])
+    if (flags & 0x8000) != 0 or qdcount < 1:
+        return None
+    try:
+        qname, _ = _read_dns_name(packet, 12)
+    except ValueError:
+        return None
+    host = qname.strip().lower().rstrip(".")
+    return (txid, host) if host else None
+
+
 def query_dns_a(domain: str, server: str, *, timeout: float = 1.5) -> DnsQueryResult:
     try:
         ascii_host = domain.encode("idna").decode("ascii")
@@ -496,8 +513,9 @@ def query_dns_a(domain: str, server: str, *, timeout: float = 1.5) -> DnsQueryRe
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)
     try:
-        sock.sendto(query, (server, 53))
-        resp, _ = sock.recvfrom(4096)
+        sock.connect((server, 53))
+        sock.send(query)
+        resp = sock.recv(4096)
         return parse_dns_a_response(resp, txid)
     except OSError as exc:
         return DnsQueryResult((), (), None, str(exc))
@@ -655,8 +673,34 @@ def probe_windows_route(ip_str: str, port: int = 443) -> tuple[int | None, str |
     return best_if, source_ip
 
 
+_IPHLPAPI_DLL: ctypes.WinDLL | None = None
+
+
 def _iphlpapi() -> ctypes.WinDLL:
-    return ctypes.WinDLL("iphlpapi")
+    global _IPHLPAPI_DLL
+    if _IPHLPAPI_DLL is not None:
+        return _IPHLPAPI_DLL
+    dll = ctypes.WinDLL("iphlpapi")
+    dll.GetUnicastIpAddressTable.argtypes = [ctypes.c_ushort, ctypes.POINTER(ctypes.c_void_p)]
+    dll.GetUnicastIpAddressTable.restype = wintypes.ULONG
+    dll.GetIfTable2.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    dll.GetIfTable2.restype = wintypes.ULONG
+    dll.GetIpForwardTable2.argtypes = [ctypes.c_ushort, ctypes.POINTER(ctypes.c_void_p)]
+    dll.GetIpForwardTable2.restype = wintypes.ULONG
+    dll.FreeMibTable.argtypes = [ctypes.c_void_p]
+    dll.FreeMibTable.restype = None
+    dll.InitializeIpForwardEntry.argtypes = [ctypes.c_void_p]
+    dll.InitializeIpForwardEntry.restype = None
+    dll.CreateIpForwardEntry2.argtypes = [ctypes.c_void_p]
+    dll.CreateIpForwardEntry2.restype = wintypes.ULONG
+    dll.DeleteIpForwardEntry2.argtypes = [ctypes.c_void_p]
+    dll.DeleteIpForwardEntry2.restype = wintypes.ULONG
+    dll.GetBestInterfaceEx.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)]
+    dll.GetBestInterfaceEx.restype = wintypes.DWORD
+    dll.SetTcpEntry.argtypes = [ctypes.c_void_p]
+    dll.SetTcpEntry.restype = wintypes.DWORD
+    _IPHLPAPI_DLL = dll
+    return dll
 
 
 _MIB_TCP_STATE_DELETE_TCB = 12
@@ -844,12 +888,14 @@ def _read_table(call_fn: Callable[[ctypes.c_void_p], int], row_type: type[ctypes
     rc = call_fn(ctypes.byref(table_ptr))
     if rc != 0:
         raise OSError(rc, ctypes.FormatError(rc))
+    if not table_ptr.value:
+        return []
     try:
         count = wintypes.ULONG.from_address(table_ptr.value).value
         # MIB_*_TABLE2 starts with ULONG NumEntries followed by 4 bytes of alignment padding on x64.
         base = table_ptr.value + 8
         stride = ctypes.sizeof(row_type)
-        return [row_type.from_address(base + idx * stride) for idx in range(count)]
+        return [row_type.from_buffer_copy(row_type.from_address(base + idx * stride)) for idx in range(count)]
     finally:
         dll.FreeMibTable(table_ptr)
 

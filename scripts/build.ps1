@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('Portable', 'SingleFile', 'All')][string]$Target = 'All',
+    [ValidateSet('Portable', 'SingleFile', 'Installer', 'All')][string]$Target = 'All',
     [ValidateSet('native', 'custom')][string]$TitlebarMode = 'custom',
     [string]$ExeName = 'BypassWay'
 )
@@ -47,6 +47,42 @@ New-Item -ItemType Directory -Path $ModeAssetDir -Force | Out-Null
 $ModeMarker = Join-Path $ModeAssetDir 'titlebar_mode.txt'
 [System.IO.File]::WriteAllText($ModeMarker, $TitlebarMode, [System.Text.UTF8Encoding]::new($false))
 
+$VerParts = @($Version -split '\.' | ForEach-Object { [int]($_ -replace '[^\d]', '') })
+while ($VerParts.Count -lt 4) { $VerParts += 0 }
+$VerCsv = ($VerParts[0..3] -join ', ')
+$VersionInfoPath = Join-Path $WorkRoot 'version_info.txt'
+$VersionInfoContent = @"
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=($VerCsv),
+    prodvers=($VerCsv),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo(
+      [
+      StringTable(
+        '040904B0',
+        [StringStruct('CompanyName', 'lyelye625'),
+        StringStruct('FileDescription', 'BypassWay - Windows Split-Tunneling Manager'),
+        StringStruct('FileVersion', '$Version'),
+        StringStruct('InternalName', '$ExeName'),
+        StringStruct('LegalCopyright', 'MIT License'),
+        StringStruct('OriginalFilename', '$ExeName.exe'),
+        StringStruct('ProductName', 'BypassWay'),
+        StringStruct('ProductVersion', '$Version')])
+      ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"@
+[System.IO.File]::WriteAllText($VersionInfoPath, $VersionInfoContent, [System.Text.UTF8Encoding]::new($false))
+
 $CommonArgs = @(
     '-m', 'PyInstaller',
     '--noconfirm',
@@ -55,6 +91,7 @@ $CommonArgs = @(
     '--name', $ExeName,
     '--paths', (Join-Path $RepoRoot 'src'),
     '--icon', (Join-Path $RepoRoot 'assets\bypassway.ico'),
+    '--version-file', $VersionInfoPath,
     '--add-data', "$(Join-Path $RepoRoot 'src\bypassway\ui');bypassway/ui",
     '--add-data', "$(Join-Path $RepoRoot 'assets\bypassway.ico');assets",
     '--add-data', "$(Join-Path $RepoRoot 'assets\bypassway.png');assets",
@@ -65,7 +102,7 @@ $CommonArgs = @(
     (Join-Path $RepoRoot 'src\bypassway\main.py')
 )
 
-if ($Target -in @('Portable', 'All')) {
+if ($Target -in @('Portable', 'Installer', 'All')) {
     $PortableDist = Join-Path $DistRoot 'portable'
     $PortableWork = Join-Path $WorkRoot 'portable'
     & $VenvPython @CommonArgs --onedir --distpath $PortableDist --workpath $PortableWork
@@ -82,6 +119,8 @@ if ($Target -in @('Portable', 'All')) {
 }
 
 if ($Target -in @('SingleFile', 'All')) {
+    # Note: SingleFile (--onefile) unpacks WinDivert64.sys and WebView2 binaries into %TEMP%\_MEI*.
+    # Prefer Portable (--onedir) for production use to avoid kernel/AV locks during _MEI* cleanup.
     $SingleDist = Join-Path $DistRoot 'single'
     $SingleWork = Join-Path $WorkRoot "single_$ExeName"
     & $VenvPython @CommonArgs --onefile --distpath $SingleDist --workpath $SingleWork
@@ -97,4 +136,41 @@ if ($Target -in @('SingleFile', 'All')) {
     Compress-Archive -Path (Join-Path $PackageDir '*') -DestinationPath $SingleZip -Force
     Write-Host "Single-file executable: $SingleDist\$ExeName.exe"
     Write-Host "Single-file archive:    $SingleZip"
+}
+
+if ($Target -in @('Installer', 'All')) {
+    $IsccCmd = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+    if (-not $IsccCmd) {
+        $Candidates = @(
+            (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 7\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 7\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+        )
+        $IsccCmd = $Candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    }
+    if (-not $IsccCmd) {
+        if ($Target -eq 'Installer') {
+            throw 'Inno Setup compiler (ISCC.exe) not found.'
+        }
+        Write-Warning 'Inno Setup compiler (ISCC.exe) not found; skipping Installer build.'
+    } else {
+        $IssPath = Join-Path $RepoRoot 'scripts\installer.iss'
+        & $IsccCmd "/DMyAppVersion=$Version" "/DMyAppExeName=$ExeName" $IssPath
+        if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+        Write-Host "Installer executable:   $DistRoot\$ExeName-v$Version-windows-setup.exe"
+    }
+}
+
+$ArtifactFiles = Get-ChildItem -LiteralPath $DistRoot -File | Where-Object { $_.Extension -in @('.zip', '.exe') } | Sort-Object Name
+if ($ArtifactFiles) {
+    $SumLines = foreach ($item in $ArtifactFiles) {
+        $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $($item.Name)"
+    }
+    $SumsPath = Join-Path $DistRoot 'SHA256SUMS.txt'
+    [System.IO.File]::WriteAllLines($SumsPath, $SumLines, [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Checksums:              $SumsPath"
 }

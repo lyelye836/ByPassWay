@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import threading
 from typing import Any, Callable
 
 from bypassway import __version__
@@ -53,6 +54,8 @@ class Bridge:
         self._on_relaunch_admin: Callable[[], bool] | None = None
         self._on_state_changed: Callable[[dict[str, Any]], None] | None = None
         self._on_window_action: Callable[[str, int | None], dict[str, Any]] | None = None
+        self._shutdown_lock = threading.Lock()
+        self._shut_down = False
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -396,8 +399,15 @@ class Bridge:
             resolved = summary["resolved"]
             added = summary["added"]
             removed = summary["removed"]
-            if resolved == 0 and removed == 0:
+            has_active_direct = any(
+                s.get("enabled") and s.get("route") == "direct"
+                for s in self._store.snapshot()["sites"]
+            )
+            if not has_active_direct and resolved == 0 and removed == 0:
                 msg = "Нет активных прямых сайтов для обновления"
+            elif has_active_direct and resolved == 0 and removed == 0:
+                msg = "Не удалось обновить DNS для активных сайтов"
+                self._store.append_log("warn", msg)
             else:
                 msg = f"DNS проверен (сайтов: {resolved}, +маршрутов: {added}, -маршрутов: {removed})"
                 self._store.append_log("action", msg)
@@ -489,6 +499,10 @@ class Bridge:
         return self._handle(action)
 
     def shutdown(self) -> None:
+        with self._shutdown_lock:
+            if self._shut_down:
+                return
+            self._shut_down = True
         if self._dns_worker is not None:
             self._dns_worker.stop()
         self._packet_engine.stop()

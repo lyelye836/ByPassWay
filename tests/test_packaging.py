@@ -71,3 +71,24 @@ def test_default_titlebar_mode_reads_frozen_marker(monkeypatch, tmp_path: Path) 
     (assets_dir / "titlebar_mode.txt").write_text("invalid", encoding="utf-8")
     assert _default_titlebar_mode() == "custom"
 
+
+def test_build_script_installer_and_release_workflow_configured() -> None:
+    root = Path(__file__).resolve().parents[1]
+    build_ps1 = (root / "scripts" / "build.ps1").read_text(encoding="utf-8")
+    assert "--version-file" in build_ps1
+    assert "SHA256SUMS.txt" in build_ps1
+    assert "'Installer'" in build_ps1
+
+    iss_path = root / "scripts" / "installer.iss"
+    assert iss_path.is_file()
+    iss_text = iss_path.read_text(encoding="utf-8")
+    assert "AppMutex=Local\\BypassWaySingleInstance" in iss_text
+    assert "PrivilegesRequired=admin" in iss_text
+
+    wf_path = root / ".github" / "workflows" / "release.yml"
+    assert wf_path.is_file()
+    wf_text = wf_path.read_text(encoding="utf-8")
+    assert "pytest" in wf_text
+    assert "build.ps1" in wf_text
+    assert "SHA256SUMS.txt" in wf_text
+

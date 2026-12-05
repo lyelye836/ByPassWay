@@ -16,6 +16,7 @@ TASK_NAME = "BypassWay"
 _MUTEX_NAME = "Local\\BypassWaySingleInstance"
 _SHOW_EVENT_NAME = "Local\\BypassWayShowWindow"
 _ERROR_ALREADY_EXISTS = 183
+_ERROR_ACCESS_DENIED = 5
 _EVENT_MODIFY_STATE = 0x0002
 _WAIT_OBJECT_0 = 0x00000000
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -49,7 +50,7 @@ def build_launch_command(
         if candidate.is_file():
             exe_path = candidate
 
-    cwd = str(workdir or Path.cwd())
+    cwd = str(workdir or Path(__file__).resolve().parents[1])
     full_args = ["-m", "bypassway.main", *args]
     return str(exe_path), subprocess.list2cmdline(full_args), cwd
 
@@ -95,6 +96,12 @@ class SingleInstanceGuard:
         mutex = kernel32.CreateMutexW(None, False, self._mutex_name)
         err = ctypes.get_last_error()
         if not mutex:
+            if err == _ERROR_ACCESS_DENIED:
+                ev = kernel32.OpenEventW(_EVENT_MODIFY_STATE, False, self._event_name)
+                if ev:
+                    kernel32.SetEvent(ev)
+                    kernel32.CloseHandle(ev)
+                return False
             return True
 
         if err == _ERROR_ALREADY_EXISTS:
@@ -222,7 +229,11 @@ def set_autostart(enabled: bool, task_name: str = TASK_NAME) -> None:
             prefer_windowless=True,
         )
         xml_text = build_autostart_task_xml(command, arguments, workdir)
-        fd, tmp_name = tempfile.mkstemp(prefix="bypassway-task-", suffix=".xml")
+        from bypassway.config import default_data_dir
+
+        data_dir = default_data_dir()
+        data_dir.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix="bypassway-task-", suffix=".xml", dir=str(data_dir))
         tmp_path = Path(tmp_name)
         try:
             with os.fdopen(fd, "w", encoding="utf-16") as handle:

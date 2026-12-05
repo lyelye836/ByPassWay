@@ -5,6 +5,8 @@ from html.parser import HTMLParser
 import ipaddress
 import re
 from typing import Callable, Iterable
+import ipaddress
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -155,17 +157,55 @@ def extract_hosts_from_csp(csp: str) -> list[str]:
     return hosts
 
 
+_MAX_HTTP_REDIRECTS = 5
+
+
+def _validate_public_http_url(url: str) -> None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        raise urllib.error.URLError("Недопустимая схема или хост URL")
+    host = parsed.hostname.strip().rstrip(".")
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            raise urllib.error.URLError(f"Непубличный адрес: {host}")
+        return
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except OSError as exc:
+        raise urllib.error.URLError(f"Не удалось разрешить хост {host}: {exc}") from exc
+    if not infos:
+        raise urllib.error.URLError(f"Не найдены адреса для {host}")
+    for info in infos:
+        addr_str = info[4][0].split("%", 1)[0]
+        try:
+            if not ipaddress.ip_address(addr_str).is_global:
+                raise urllib.error.URLError(f"Непубличный адрес для {host}: {addr_str}")
+        except ValueError as exc:
+            raise urllib.error.URLError(f"Некорректный адрес для {host}") from exc
+
+
 class _RecordingRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(self, chain: list[str]) -> None:
         super().__init__()
         self._chain = chain
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        if len(self._chain) > _MAX_HTTP_REDIRECTS:
+            raise urllib.error.URLError("Превышен лимит переадресаций")
+        _validate_public_http_url(newurl)
         self._chain.append(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def default_http_probe(domain: str, *, timeout: float = 3.0) -> HttpProbeResult:
+    try:
+        _validate_public_http_url(f"https://{domain}/")
+    except urllib.error.URLError as exc:
+        return HttpProbeResult((), "", "", error=str(exc.reason or exc))
+
     last_error: str | None = None
     for scheme in ("https", "http"):
         start_url = f"{scheme}://{domain}/"

@@ -132,3 +132,14 @@ def test_site_subdomains_linked_domains_and_quic_fallback(tmp_path: Path) -> Non
             "linked_domains": ["2ip.io"],
         }
     ]
+
+
+def test_config_rejects_bool_dns_interval(tmp_path: Path) -> None:
+    import json
+
+    (tmp_path / "config.json").write_text(json.dumps({"dns": {"enabled": True, "interval_minutes": True}}), encoding="utf-8")
+    store = ConfigStore(data_dir=tmp_path)
+    assert store.snapshot()["dns"]["interval_minutes"] == 5
+
+    with pytest.raises(ValueError):
+        store.set_dns_settings(True, True)  # type: ignore[arg-type]

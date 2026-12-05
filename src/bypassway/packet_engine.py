@@ -23,6 +23,7 @@ from bypassway.network import (
     Win32RouteBackend,
     delete_ipv4_tcp_connection,
     parse_dns_packet_with_question,
+    parse_dns_query_packet,
     probe_windows_route,
     reset_tcp_connections,
 )
@@ -39,9 +40,11 @@ _SOCKET_CLOSE = 7
 _SOCKET_ACTIVE_EVENTS = {_SOCKET_BIND, _SOCKET_CONNECT, _SOCKET_LISTEN, _SOCKET_ACCEPT}
 
 _SHUTDOWN_BOTH = 3
-_DNS_SNIFF_FILTER = "inbound and ip and udp and udp.SrcPort == 53"
+_DNS_SNIFF_FILTER = "(inbound and ip and udp and udp.SrcPort == 53) or (outbound and ip and udp and udp.DstPort == 53)"
 _DNS_SNIFF_PRIORITY = 100
 _DNS_QUEUE_MAX = 256
+_DNS_QUERY_TTL_SECONDS = 5.0
+_MAX_PENDING_DNS_QUERIES = 512
 _MAX_EXACT_QUIC_IPS = 100
 
 _NAT_TTL_SECONDS = 120.0
@@ -50,6 +53,10 @@ _TABLE_REFRESH_COOLDOWN = 0.05
 _PID_CTIME_TTL_SECONDS = 0.25
 _FAILED_ROUTE_COOLDOWN = 10.0
 _ERROR_ACCESS_DENIED = 5
+_MAX_NAT_ENTRIES = 16384
+_MAX_FRAGMENT_ENTRIES = 4096
+_MAX_PORT_OWNERS = 16384
+_MAX_APP_ROUTES = 2048
 
 
 def _is_global_ip(addr: str) -> bool:
@@ -174,6 +181,8 @@ class PacketEngine:
         self._own_pid = os.getpid()
 
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
+        self._stopped = False
         self._target_paths: set[str] = set()
         self._interface_index: int | None = None
         self._interface_luid: int | None = None
@@ -213,6 +222,7 @@ class PacketEngine:
         self._dns_queue: queue.Queue[tuple[str, tuple[str, ...], int | None] | None] = queue.Queue(
             maxsize=_DNS_QUEUE_MAX
         )
+        self._pending_dns_queries: dict[tuple[str, int, int, str], float] = {}
 
         self._app_statuses: dict[str, dict[str, object]] = {}
         self._logged_issues: dict[str, str] = {}
@@ -252,19 +262,28 @@ class PacketEngine:
         dns_sniff: bool,
         quic_fallback: bool,
     ) -> None:
-        with self._lock:
-            self._direct_site_ips = frozenset(direct_site_ips)
-            self._dns_sniff = bool(dns_sniff)
-            self._quic_fallback = bool(quic_fallback)
-        self._reconcile_handles()
+        with self._lifecycle_lock:
+            with self._lock:
+                if self._stopped:
+                    return
+                self._direct_site_ips = frozenset(direct_site_ips)
+                self._dns_sniff = bool(dns_sniff)
+                self._quic_fallback = bool(quic_fallback)
+            self._reconcile_handles()
 
     def sync_apps(self, apps: list[dict], snap: NetworkSnapshot, *, reconnect: bool = False) -> None:
+        with self._lifecycle_lock:
+            self._sync_apps_locked_lifecycle(apps, snap, reconnect=reconnect)
+
+    def _sync_apps_locked_lifecycle(self, apps: list[dict], snap: NetworkSnapshot, *, reconnect: bool = False) -> None:
         detached: tuple[Any, Any, threading.Thread | None, threading.Thread | None] | None = None
         routes_to_cleanup: dict[str, tuple[int, int, str]] = {}
         prev_local_ip: str | None = None
         should_reset: set[str] = set()
 
         with self._lock:
+            if self._stopped:
+                return
             prev_paths = set(self._target_paths)
             prev_local_ip = self._local_ip
             target_paths: set[str] = set()
@@ -353,15 +372,20 @@ class PacketEngine:
 
         ok = self._reconcile_handles()
 
+        local_ip_for_reset: str | None = None
+        do_reset = False
         with self._lock:
-            if not self._target_paths or not ok:
+            if self._stopped or not self._target_paths or not ok:
                 return
             self._logged_issues.pop("driver", None)
             for key in self._target_paths:
                 self._app_statuses[key] = {"state": "active", "text": "Активно (WinDivert)"}
             if should_reset and self._running:
                 self._refresh_socket_table(force=True)
-                self._reset_existing_tcp(should_reset)
+                local_ip_for_reset = self._local_ip
+                do_reset = True
+        if do_reset and local_ip_for_reset:
+            self._reset_existing_tcp(should_reset, local_ip_for_reset)
 
     def _desired_net_mode_locked(self) -> tuple | None:
         if self._target_paths and self._interface_index is not None and self._local_ip is not None:
@@ -390,6 +414,8 @@ class PacketEngine:
 
         ok = True
         with self._lock:
+            if self._stopped:
+                return False
             desired_net = self._desired_net_mode_locked()
             if desired_net is not None and (not self._running or desired_net != self._active_mode):
                 ok = self._start_net_handles_locked(desired_net)
@@ -542,27 +568,38 @@ class PacketEngine:
         disp_t: threading.Thread | None,
     ) -> None:
         _close_handle(dns_h)
-        try:
-            dns_q.put_nowait(None)
-        except queue.Full:
-            pass
+        while True:
+            try:
+                dns_q.put_nowait(None)
+                break
+            except queue.Full:
+                try:
+                    dns_q.get_nowait()
+                except queue.Empty:
+                    pass
         for thread in (dns_t, disp_t):
             if thread is not None and thread is not threading.current_thread():
                 thread.join(timeout=1.5)
 
     def stop(self) -> None:
-        with self._lock:
-            detached_net = self._detach_net_handles_locked()
-            detached_dns = self._detach_dns_handles_locked()
-            routes_to_cleanup = dict(self._app_owned_routes)
-            prev_local_ip = self._local_ip
-            self._app_owned_routes.clear()
-            self._app_direct_ips.clear()
-            self._app_failed_routes.clear()
-        self._close_detached(*detached_net)
-        self._close_dns_detached(*detached_dns)
-        if routes_to_cleanup:
-            self._cleanup_app_routes(routes_to_cleanup, prev_local_ip)
+        with self._lifecycle_lock:
+            with self._lock:
+                self._stopped = True
+                self._target_paths = set()
+                self._direct_site_ips = frozenset()
+                self._dns_sniff = False
+                self._quic_fallback = False
+                detached_net = self._detach_net_handles_locked()
+                detached_dns = self._detach_dns_handles_locked()
+                routes_to_cleanup = dict(self._app_owned_routes)
+                prev_local_ip = self._local_ip
+                self._app_owned_routes.clear()
+                self._app_direct_ips.clear()
+                self._app_failed_routes.clear()
+            self._close_detached(*detached_net)
+            self._close_dns_detached(*detached_dns)
+            if routes_to_cleanup:
+                self._cleanup_app_routes(routes_to_cleanup, prev_local_ip)
 
     def _cleanup_app_routes(self, owned_routes: dict[str, tuple[int, int, str]], local_ip: str | None) -> None:
         backend = self._route_backend
@@ -664,12 +701,12 @@ class PacketEngine:
 
     def _dns_dispatch_loop(self) -> None:
         q = self._dns_queue
-        while self._dns_running or not q.empty():
+        while self._dns_running:
             try:
                 item = q.get(timeout=0.3)
             except queue.Empty:
                 continue
-            if item is None:
+            if item is None or not self._dns_running:
                 return
             qname, ips, min_ttl = item
             callback = self._on_dns_discovered
@@ -679,8 +716,8 @@ class PacketEngine:
                 except Exception:
                     pass
 
-    def process_dns_sniff_packet(self, packet: Any) -> None:
-        """Inspect a non-blocking sniffed DNS response packet and enqueue domain/IP discoveries."""
+    def process_dns_sniff_packet(self, packet: Any, *, now: float | None = None) -> None:
+        """Inspect sniffed DNS queries/responses and enqueue authenticated domain/IP discoveries."""
         if self._on_dns_discovered is None or not self._dns_sniff:
             return
         proto, _ = packet.protocol
@@ -689,15 +726,48 @@ class PacketEngine:
         udp = getattr(packet, "udp", None)
         if udp is None:
             return
-        parsed = parse_dns_packet_with_question(bytes(udp.payload))
+        payload = bytes(udp.payload)
+        if len(payload) < 12:
+            return
+        ts = time.monotonic() if now is None else now
+
+        if packet.direction == Direction.OUTBOUND:
+            if int(packet.dst_port) != 53 or not packet.dst_addr:
+                return
+            query_info = parse_dns_query_packet(payload)
+            if query_info is None:
+                return
+            txid, qname = query_info
+            key = (str(packet.dst_addr), int(packet.src_port), txid, qname)
+            with self._lock:
+                if len(self._pending_dns_queries) >= _MAX_PENDING_DNS_QUERIES:
+                    expired = [k for k, exp in self._pending_dns_queries.items() if exp <= ts]
+                    for k in expired:
+                        self._pending_dns_queries.pop(k, None)
+                    while len(self._pending_dns_queries) >= _MAX_PENDING_DNS_QUERIES:
+                        oldest = next(iter(self._pending_dns_queries))
+                        self._pending_dns_queries.pop(oldest, None)
+                self._pending_dns_queries[key] = ts + _DNS_QUERY_TTL_SECONDS
+            return
+
+        if packet.direction != Direction.INBOUND or int(packet.src_port) != 53 or not packet.src_addr:
+            return
+        parsed = parse_dns_packet_with_question(payload)
         if parsed is None:
             return
         qname, result = parsed
-        if qname and result.ips:
-            try:
-                self._dns_queue.put_nowait((qname, result.ips, result.min_ttl))
-            except queue.Full:
-                pass
+        if not qname or not result.ips:
+            return
+        txid = struct.unpack("!H", payload[:2])[0]
+        key = (str(packet.src_addr), int(packet.dst_port), txid, qname.strip().lower().rstrip("."))
+        with self._lock:
+            exp = self._pending_dns_queries.pop(key, None)
+        if exp is None or exp <= ts:
+            return
+        try:
+            self._dns_queue.put_nowait((qname, result.ips, result.min_ttl))
+        except queue.Full:
+            pass
 
     def handle_socket_event(
         self,
@@ -768,22 +838,24 @@ class PacketEngine:
             return
 
         if packet.direction == Direction.INBOUND:
+            orig_src: str | None = None
             with self._lock:
                 self._maybe_prune_locked(ts)
                 rev_key = (family, proto, packet.src_addr, int(packet.src_port), int(packet.dst_port))
                 mapped = self._reverse.get(rev_key)
-                if mapped is None:
-                    self._safe_send(handle, packet, recalculate_checksum=False)
-                    return
-                orig_src, _ = mapped
-                self._reverse[rev_key] = (orig_src, ts)
-                nat_key = (family, proto, int(packet.dst_port), packet.src_addr, int(packet.src_port))
-                if nat_key in self._nat:
-                    self._nat[nat_key] = (orig_src, ts)
-                if family == socket.AF_INET and more_fragments and packet.ipv4 is not None:
-                    frag_key = (Direction.INBOUND, proto, packet.ipv4.ident, packet.src_addr, packet.dst_addr)
-                    self._fragments[frag_key] = (orig_src, 0, None, None, ts)
+                if mapped is not None:
+                    orig_src, _ = mapped
+                    self._reverse[rev_key] = (orig_src, ts)
+                    nat_key = (family, proto, int(packet.dst_port), packet.src_addr, int(packet.src_port))
+                    if nat_key in self._nat:
+                        self._nat[nat_key] = (orig_src, ts)
+                    if family == socket.AF_INET and more_fragments and packet.ipv4 is not None:
+                        frag_key = (Direction.INBOUND, proto, packet.ipv4.ident, packet.src_addr, packet.dst_addr)
+                        self._fragments[frag_key] = (orig_src, 0, None, None, ts)
 
+            if orig_src is None:
+                self._safe_send(handle, packet, recalculate_checksum=False)
+                return
             packet.dst_addr = orig_src
             self._safe_send(handle, packet, recalculate_checksum=True)
             return
@@ -792,65 +864,79 @@ class PacketEngine:
             self._safe_send(handle, packet, recalculate_checksum=False)
             return
 
+        passthrough = False
+        rst_pkt: pydivert.Packet | None = None
+        drop_v6 = False
+        exe: str | None = None
+        dst_ip = packet.dst_addr
+        dst_port = int(packet.dst_port)
+        need_route: tuple[int, int, str, RouteBackend] | None = None
+
         with self._lock:
             self._maybe_prune_locked(ts)
             if not self._target_paths or self._interface_index is None or self._local_ip is None:
-                self._safe_send(handle, packet, recalculate_checksum=False)
-                return
+                passthrough = True
+            else:
+                exe = self._resolve_port_owner_locked(proto, int(packet.src_port), ts)
+                if exe not in self._target_paths:
+                    passthrough = True
+                elif family == socket.AF_INET6 and self._local_ip6 is None:
+                    rst_pkt = _build_ipv6_tcp_rst(packet)
+                    drop_v6 = True
+                elif (
+                    family == socket.AF_INET
+                    and self._route_backend is not None
+                    and self._interface_luid is not None
+                    and self._gateway is not None
+                    and dst_ip not in self._app_direct_ips
+                    and dst_ip not in self._vpn_hops
+                    and len(self._app_owned_routes) < _MAX_APP_ROUTES
+                ):
+                    failed_ts = self._app_failed_routes.get(dst_ip)
+                    if failed_ts is None or (ts - failed_ts) >= _FAILED_ROUTE_COOLDOWN:
+                        need_route = (self._interface_luid, self._interface_index, self._gateway, self._route_backend)
 
-            exe = self._resolve_port_owner_locked(proto, int(packet.src_port), ts)
-            if exe not in self._target_paths:
-                self._safe_send(handle, packet, recalculate_checksum=False)
-                return
-
-            if family == socket.AF_INET6 and self._local_ip6 is None:
-                rst = _build_ipv6_tcp_rst(packet)
-                if rst is not None:
-                    self._safe_send(handle, rst, recalculate_checksum=True)
-                return
-
-            dst_ip = packet.dst_addr
-            dst_port = int(packet.dst_port)
-            need_route: tuple[int, int, str, RouteBackend] | None = None
-            if (
-                family == socket.AF_INET
-                and self._route_backend is not None
-                and self._interface_luid is not None
-                and self._gateway is not None
-                and dst_ip not in self._app_direct_ips
-                and dst_ip not in self._vpn_hops
-            ):
-                failed_ts = self._app_failed_routes.get(dst_ip)
-                if failed_ts is None or (ts - failed_ts) >= _FAILED_ROUTE_COOLDOWN:
-                    need_route = (self._interface_luid, self._interface_index, self._gateway, self._route_backend)
+        if passthrough:
+            self._safe_send(handle, packet, recalculate_checksum=False)
+            return
+        if drop_v6:
+            if rst_pkt is not None:
+                self._safe_send(handle, rst_pkt, recalculate_checksum=True)
+            return
 
         if need_route is not None:
             self._ensure_app_route(dst_ip, dst_port, *need_route, ts)
 
+        passthrough_after_route = False
         with self._lock:
             if not self._target_paths or self._interface_index is None or self._local_ip is None:
-                self._safe_send(handle, packet, recalculate_checksum=False)
-                return
-            target_ip = self._local_ip if family == socket.AF_INET else self._local_ip6
-            target_if = self._interface_index
-            orig_src_addr = packet.src_addr
+                passthrough_after_route = True
+            else:
+                target_ip = self._local_ip if family == socket.AF_INET else self._local_ip6
+                target_if = self._interface_index
+                orig_src_addr = packet.src_addr
 
-            if target_ip and packet.src_addr != target_ip:
-                nat_key = (family, proto, int(packet.src_port), dst_ip, dst_port)
-                existing = self._nat.get(nat_key)
-                orig_src = existing[0] if existing is not None else packet.src_addr
-                self._nat[nat_key] = (orig_src, ts)
-                rev_key = (family, proto, dst_ip, dst_port, int(packet.src_port))
-                self._reverse[rev_key] = (orig_src, ts)
-                packet.src_addr = target_ip
+                if target_ip and packet.src_addr != target_ip:
+                    nat_key = (family, proto, int(packet.src_port), dst_ip, dst_port)
+                    existing = self._nat.get(nat_key)
+                    is_tcp_syn = bool(packet.tcp is not None and packet.tcp.syn and not packet.tcp.ack)
+                    orig_src = packet.src_addr if (is_tcp_syn or existing is None) else existing[0]
+                    self._record_nat_entry(nat_key, (orig_src, ts))
+                    rev_key = (family, proto, dst_ip, dst_port, int(packet.src_port))
+                    self._record_reverse_entry(rev_key, (orig_src, ts))
+                    packet.src_addr = target_ip
 
-            if family == socket.AF_INET and more_fragments and packet.ipv4 is not None and target_ip:
-                frag_key = (Direction.OUTBOUND, proto, packet.ipv4.ident, orig_src_addr, dst_ip)
-                self._fragments[frag_key] = (target_ip, target_if, orig_src_addr, exe, ts)
+                if family == socket.AF_INET and more_fragments and packet.ipv4 is not None and target_ip:
+                    frag_key = (Direction.OUTBOUND, proto, packet.ipv4.ident, orig_src_addr, dst_ip)
+                    self._record_fragment_entry(frag_key, (target_ip, target_if, orig_src_addr, exe, ts))
 
-            packet.interface = (target_if, 0)
-            self._packets_by_app[exe] = self._packets_by_app.get(exe, 0) + 1
+                packet.interface = (target_if, 0)
+                if exe is not None:
+                    self._packets_by_app[exe] = self._packets_by_app.get(exe, 0) + 1
 
+        if passthrough_after_route:
+            self._safe_send(handle, packet, recalculate_checksum=False)
+            return
         self._safe_send(handle, packet, recalculate_checksum=True)
 
     def _process_ipv4_trailing_fragment(
@@ -928,6 +1014,9 @@ class PacketEngine:
         except (psutil.AccessDenied, OSError):
             return
 
+        active_ports: dict[tuple[int, int], str] = {
+            (p, port): owner for p, port, owner in self._endpoint_ports.values()
+        }
         for conn in conns:
             if not conn.pid or not conn.laddr:
                 continue
@@ -936,19 +1025,41 @@ class PacketEngine:
                 continue
             exe = self._resolve_pid_exe(int(conn.pid))
             if exe:
-                self._port_owners[(proto, int(conn.laddr.port))] = exe
+                active_ports[(proto, int(conn.laddr.port))] = exe
 
-    def _reset_existing_tcp(self, paths: set[str]) -> None:
-        if not paths or not self._local_ip:
+        self._port_owners.clear()
+        if len(active_ports) > _MAX_PORT_OWNERS:
+            for k in list(active_ports)[:_MAX_PORT_OWNERS]:
+                self._port_owners[k] = active_ports[k]
+        else:
+            self._port_owners.update(active_ports)
+
+    def _reset_existing_tcp(self, paths: set[str], local_ip: str) -> None:
+        if not paths or not local_ip:
             return
         reset_count = reset_tcp_connections(
-            exclude_local_ip=self._local_ip,
+            exclude_local_ip=local_ip,
             pid_filter=lambda pid: self._resolve_pid_exe(pid) in paths,
             conn_provider=self._conn_provider,
             tcp_resetter=self._tcp_resetter,
         )
         if reset_count:
             self._store.append_log("action", f"Сброшено существующих TCP-соединений через VPN: {reset_count}")
+
+    def _record_nat_entry(self, key: tuple, val: tuple[str, float]) -> None:
+        if key not in self._nat and len(self._nat) >= _MAX_NAT_ENTRIES:
+            self._nat.pop(next(iter(self._nat)), None)
+        self._nat[key] = val
+
+    def _record_reverse_entry(self, key: tuple, val: tuple[str, float]) -> None:
+        if key not in self._reverse and len(self._reverse) >= _MAX_NAT_ENTRIES:
+            self._reverse.pop(next(iter(self._reverse)), None)
+        self._reverse[key] = val
+
+    def _record_fragment_entry(self, key: tuple, val: tuple[str, int, str | None, str | None, float]) -> None:
+        if key not in self._fragments and len(self._fragments) >= _MAX_FRAGMENT_ENTRIES:
+            self._fragments.pop(next(iter(self._fragments)), None)
+        self._fragments[key] = val
 
     def _maybe_prune_locked(self, now: float) -> None:
         if now - self._last_prune < _PRUNE_INTERVAL_SECONDS:

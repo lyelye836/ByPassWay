@@ -26,6 +26,8 @@ _MIN_DOMAIN_TTL_SECONDS = 30
 _MIN_WORKER_SLEEP_SECONDS = 15.0
 _DEFAULT_DISCOVERED_TTL_SECONDS = 300
 _MAX_DISCOVERED_TTL_SECONDS = 3600
+_MAX_DISCOVERED_IPS_PER_SITE = 64
+_MAX_OWNED_ROUTES = 2048
 
 
 class RouteManager:
@@ -53,6 +55,9 @@ class RouteManager:
         self._tcp_resetter = tcp_resetter
         self._clock = clock
         self._lock = threading.RLock()
+        self._sync_lock = threading.RLock()
+        self._closed = False
+        self._pending_timers: set[threading.Timer] = set()
 
         # Domain -> resolved public IPv4 addresses from latest static bundle lookup.
         self._domain_ips: dict[str, list[str]] = {}
@@ -77,9 +82,10 @@ class RouteManager:
 
     def last_snapshot(self) -> NetworkSnapshot:
         with self._lock:
-            if self._last_snapshot is None:
-                return self.refresh_snapshot()
-            return self._last_snapshot
+            snap = self._last_snapshot
+        if snap is None:
+            return self.refresh_snapshot()
+        return snap
 
     def site_statuses(self) -> dict[str, dict[str, object]]:
         with self._lock:
@@ -180,6 +186,9 @@ class RouteManager:
                 conflict_count += 1
                 continue
 
+            if len(self._owned_routes) >= _MAX_OWNED_ROUTES:
+                error_msg = f"Достигнут лимит маршрутов ({_MAX_OWNED_ROUTES})"
+                continue
             try:
                 self._backend.add_host_route(
                     snap.interface_luid,
@@ -232,6 +241,8 @@ class RouteManager:
         )
 
         with self._lock:
+            if self._closed:
+                return None
             site_domain = self.match_site_for_hostname(host)
             if site_domain is None:
                 return None
@@ -239,16 +250,26 @@ class RouteManager:
             expires_at = now + ttl_val
             disc = self._discovered_ips.setdefault(site_domain, {})
             static_ips = set(self._domain_ips.get(site_domain, ()))
-            new_ips = [ip for ip in valid_ips if ip not in static_ips and ip not in disc]
+            new_ips: list[str] = []
             for ip in valid_ips:
+                if ip in disc:
+                    disc[ip] = expires_at
+                    continue
+                if len(disc) >= _MAX_DISCOVERED_IPS_PER_SITE:
+                    continue
                 disc[ip] = expires_at
+                if ip not in static_ips:
+                    new_ips.append(ip)
             if not new_ips:
                 return None
 
         snap = self._backend.snapshot()
         added_ips: set[str] = set()
+        log_msg: str | None = None
         with self._lock:
             self._last_snapshot = snap
+            if self._closed:
+                return None
             if snap.gateway is None or snap.interface_index is None or snap.interface_luid is None:
                 return None
             if site_domain not in self._site_meta:
@@ -274,10 +295,10 @@ class RouteManager:
                 error_msg,
             )
 
-            self._store.append_log(
-                "action",
-                f"Поддомен {host} → {site_domain}: {', '.join(sorted(new_ips))}",
-            )
+            log_msg = f"Поддомен {host} → {site_domain}: {', '.join(sorted(new_ips))}"
+
+        if log_msg:
+            self._store.append_log("action", log_msg)
 
         if snap.local_ip:
             ips_for_reset = set(new_ips)
@@ -292,18 +313,24 @@ class RouteManager:
 
             # Follow-up reset catches sockets whose TCP handshake completed during route insertion.
             if self._conn_provider is psutil.net_connections:
-                timer = threading.Timer(
-                    0.15,
-                    reset_tcp_connections,
-                    kwargs={
-                        "target_ips": ips_for_reset,
-                        "exclude_local_ip": snap.local_ip,
-                        "conn_provider": self._conn_provider,
-                        "tcp_resetter": self._tcp_resetter,
-                    },
-                )
+                def _run_delayed_reset() -> None:
+                    with self._lock:
+                        self._pending_timers.discard(timer)
+                        if self._closed:
+                            return
+                    reset_tcp_connections(
+                        target_ips=ips_for_reset,
+                        exclude_local_ip=snap.local_ip,
+                        conn_provider=self._conn_provider,
+                        tcp_resetter=self._tcp_resetter,
+                    )
+
+                timer = threading.Timer(0.15, _run_delayed_reset)
                 timer.daemon = True
-                timer.start()
+                with self._lock:
+                    if not self._closed:
+                        self._pending_timers.add(timer)
+                        timer.start()
 
         return {
             "site": site_domain,
@@ -313,6 +340,30 @@ class RouteManager:
         }
 
     def sync_sites(
+        self,
+        sites: list[dict],
+        *,
+        force_resolve: bool = False,
+        max_interval_sec: int = 300,
+        due_only: bool = False,
+    ) -> dict[str, object]:
+        with self._sync_lock:
+            with self._lock:
+                if self._closed:
+                    return {
+                        "resolved": 0,
+                        "added": 0,
+                        "removed": 0,
+                        "snapshot": self._last_snapshot,
+                    }
+            return self._sync_sites_serialized(
+                sites,
+                force_resolve=force_resolve,
+                max_interval_sec=max_interval_sec,
+                due_only=due_only,
+            )
+
+    def _sync_sites_serialized(
         self,
         sites: list[dict],
         *,
@@ -492,11 +543,16 @@ class RouteManager:
         }
 
     def cleanup(self) -> int:
-        with self._lock:
-            local_ip = self._last_snapshot.local_ip if self._last_snapshot is not None else None
-            removed_ips = self._prune_unused_routes_locked(set())
-        self._reset_rollback_tcp(removed_ips, local_ip)
-        return len(removed_ips)
+        with self._sync_lock:
+            with self._lock:
+                self._closed = True
+                for timer in list(self._pending_timers):
+                    timer.cancel()
+                self._pending_timers.clear()
+                local_ip = self._last_snapshot.local_ip if self._last_snapshot is not None else None
+                removed_ips = self._prune_unused_routes_locked(set())
+            self._reset_rollback_tcp(removed_ips, local_ip)
+            return len(removed_ips)
 
     def _reset_rollback_tcp(self, removed_ips: set[str], local_ip: str | None) -> None:
         if removed_ips and local_ip:

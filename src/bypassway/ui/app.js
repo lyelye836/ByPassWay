@@ -56,7 +56,7 @@ const ui = {
 const $ = (sel) => document.querySelector(sel);
 const ic = (name) => `<svg viewBox="0 0 16 16">${ICONS[name]}</svg>`;
 const esc = (s) =>
-  String(s).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch]));
+  String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 
 function api() {
   return window.pywebview && window.pywebview.api;

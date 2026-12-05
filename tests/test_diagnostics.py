@@ -164,3 +164,28 @@ def test_inspect_active_tcp_to_ips_identifies_direct_vs_vpn() -> None:
         pid_name_resolver=lambda pid: f"app{pid}.exe",
     )
     assert [(r["process"], r["path"]) for r in rows] == [("app10.exe", "direct"), ("app20.exe", "vpn")]
+
+
+def test_diagnose_domain_populates_competing_and_external_conflicts(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    snap = _snapshot(
+        (
+            RouteEntry(11, 1100, "95.181.182.181/32", "10.119.134.1", metric=5),
+            RouteEntry(8, 800, "95.181.182.182/32", "192.168.1.1", metric=40),
+        )
+    )
+    routes = RouteManager(store, backend=_DiagBackend(snap), resolver=lambda d: [])
+    report = diagnose_domain(
+        "example.com",
+        routes,
+        ipv4_resolver=lambda d: ["95.181.182.181", "95.181.182.182"],
+        ipv6_resolver=lambda d: [],
+        gateway_dns_lookup=lambda d, gw: DnsQueryResult(("95.181.182.181", "95.181.182.182"), (), 60),
+        route_prober=lambda ip, port: (11, "10.119.134.186") if ip.endswith("181") else (8, "192.168.1.90"),
+        conn_provider=lambda kind="tcp": [],
+    )
+    kinds = {c["prefix"]: c["kind"] for c in report["conflicts"]}
+    assert kinds == {
+        "95.181.182.181/32": "competing",
+        "95.181.182.182/32": "external_direct",
+    }

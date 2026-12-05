@@ -2,6 +2,13 @@
 
 ## Русский
 
+### 0.1.1 — 2026-12-05
+
+- Устранено периодическое аварийное завершение (`Access Violation` / ошибка удаления `_MEI*`): добавлено копирование нативных таблиц `iphlpapi.dll` до `FreeMibTable`, заданы явные сигнатуры `ctypes` и добавлены глобальные перехватчики исключений с записью в `crash.log`.
+- Повышена надёжность многопоточности и завершения работы: сериализация `RouteManager.sync_sites()`, защита от повторного запуска хендлов в `PacketEngine.stop()`, идемпотентный `Bridge.shutdown()` и безопасный `TrayController.dispose()`.
+- Усилена безопасность: аутентификация ответов пассивного DNS-сниффера (`UDP:53`), лимиты таблиц маршрутов и NAT, защита от SSRF в поиске связанных доменов, защита от `sys.path[0]`-hijacking при UAC/автозапуске из исходников и CSP в WebView2 UI.
+- Добавлены метаданные версии Windows (`--version-file`), установщик Inno Setup (`Setup.exe`), генерация `SHA256SUMS.txt` и релизный workflow GitHub Actions.
+
 ### 0.1.0 — 2026-11-29
 
 - Реализовано десктопное приложение на базе `pywebview` (Edge WebView2) со светлой и тёмной темами оформления и атомарным сохранением настроек в `%LOCALAPPDATA%\BypassWay\config.json`.
@@ -15,6 +22,13 @@
 ---
 
 ## English
+
+### 0.1.1 — 2026-12-05
+
+- Fixed intermittent native crashes (`Access Violation` / `_MEI*` cleanup failure) by copying `iphlpapi.dll` table rows before `FreeMibTable`, defining explicit `ctypes` signatures, and adding global crash logging to `crash.log`.
+- Hardened concurrency and shutdown lifecycle: serialized `RouteManager.sync_sites()`, guarded `PacketEngine.stop()` against handle reopening, made `Bridge.shutdown()` idempotent, and fixed `TrayController.dispose()` / `update_tooltip()` races.
+- Improved security boundaries: correlated passive DNS sniffer responses against outbound queries, capped route/NAT tables, added SSRF validation in related-domain discovery, fixed `sys.path[0]` hijacking on non-frozen UAC/autostart, and added WebView2 CSP.
+- Added Windows version metadata (`--version-file`), Inno Setup installer (`Setup.exe`), `SHA256SUMS.txt`, and GitHub Actions release automation.
 
 ### 0.1.0 — 2026-11-29
 

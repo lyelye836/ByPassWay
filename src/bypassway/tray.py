@@ -738,11 +738,18 @@ class TrayController:
             self._run_ui(popup.refresh)
 
     def update_tooltip(self, text: str) -> None:
-        if self._disposed or self._notify_icon is None:
+        ni = self._notify_icon
+        if self._disposed or ni is None:
             return
         # WinForms NotifyIcon.Text enforces a 63-character limit.
         short = text[:63]
-        self._run_ui(lambda: setattr(self._notify_icon, "Text", short))
+
+        def apply_tooltip() -> None:
+            if self._disposed:
+                return
+            ni.Text = short
+
+        self._run_ui(apply_tooltip)
 
     def dispose(self) -> None:
         if self._disposed:
@@ -760,4 +767,4 @@ class TrayController:
                 if popup is not None:
                     popup.dispose()
 
-            self._run_ui(cleanup)
+            self._run_ui(cleanup, block=True)

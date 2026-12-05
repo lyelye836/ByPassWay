@@ -103,3 +103,48 @@ def test_set_autostart_handles_schtasks_errors(monkeypatch: pytest.MonkeyPatch) 
 
 def test_is_autostart_enabled_live_query_does_not_throw() -> None:
     assert isinstance(system.is_autostart_enabled("BypassWayNonExistentTask_Test"), bool)
+
+
+def test_build_launch_command_non_frozen_ignores_untrusted_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    _exe, _args, cwd = system.build_launch_command(frozen=False)
+    assert Path(cwd).resolve() == Path(system.__file__).resolve().parents[1]
+    assert Path(cwd).resolve() != tmp_path.resolve()
+
+
+def test_single_instance_guard_fails_closed_on_access_denied(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeKernel32:
+        def __init__(self) -> None:
+            self.CreateMutexW = SimpleNamespace(argtypes=None, restype=None)
+            self.CreateEventW = SimpleNamespace(argtypes=None, restype=None)
+            self.OpenEventW = SimpleNamespace(argtypes=None, restype=None)
+            self.SetEvent = SimpleNamespace(argtypes=None, restype=None)
+            self.CloseHandle = SimpleNamespace(argtypes=None, restype=None)
+
+    fake_k32 = _FakeKernel32()
+    fake_k32.CreateMutexW = lambda *a: 0  # type: ignore[method-assign]
+    fake_k32.OpenEventW = lambda *a: 0  # type: ignore[method-assign]
+
+    monkeypatch.setattr(system.ctypes, "WinDLL", lambda *a, **kw: fake_k32)
+    monkeypatch.setattr(system.ctypes, "get_last_error", lambda: 5)
+    guard = system.SingleInstanceGuard(mutex_name="Local\\TestDenied", event_name="Local\\TestDeniedEv")
+    assert guard.acquire() is False
+
+
+def test_set_autostart_creates_xml_in_private_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    used_dirs: list[str | None] = []
+    orig_mkstemp = system.tempfile.mkstemp
+
+    def spy_mkstemp(*args, **kwargs):
+        used_dirs.append(kwargs.get("dir"))
+        return orig_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(system.tempfile, "mkstemp", spy_mkstemp)
+    monkeypatch.setattr(
+        system.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    system.set_autostart(True)
+    assert used_dirs == [str(tmp_path / "BypassWay")]

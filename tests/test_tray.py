@@ -94,3 +94,29 @@ def test_summarize_tray_state_and_tooltip() -> None:
         "BypassWay · сайтов: 1, прилож.: 0"
     )
 
+
+def test_tray_update_tooltip_after_dispose_is_safe_and_dispose_blocks() -> None:
+    fake_form = _FakeForm(visible=True)
+    fake_win = SimpleNamespace(native=fake_form, uid="master", gui=None)
+    controller = TrayController(fake_win, icon_path=None, initially_hidden=False)
+    fake_ni = SimpleNamespace(Text="", Visible=True, disposed=False)
+    fake_ni.Dispose = lambda: setattr(fake_ni, "disposed", True)
+    controller._notify_icon = fake_ni
+
+    queued: list[tuple[object, bool]] = []
+    controller._run_ui = lambda fn, *, block=False: queued.append((fn, block))  # type: ignore[method-assign]
+
+    controller.update_tooltip("Tooltip")
+    controller.dispose()
+
+    # Queued tooltip lambda runs after dispose() nulled _notify_icon -> must not raise AttributeError.
+    tooltip_fn, tooltip_block = queued[0]
+    assert tooltip_block is False
+    tooltip_fn()  # type: ignore[misc]
+
+    # dispose() must use block=True so NotifyIcon is cleaned up before main_window.destroy().
+    dispose_fn, dispose_block = queued[1]
+    assert dispose_block is True
+    dispose_fn()  # type: ignore[misc]
+    assert fake_ni.disposed is True
+

@@ -328,3 +328,96 @@ def test_route_manager_resets_vpn_tcp_even_with_preexisting_direct_route(tmp_pat
     manager.sync_sites(store.snapshot()["sites"])
     assert backend.added == []
     assert resets == [("10.119.134.186", 53333, "188.40.167.82", 443)]
+
+
+def test_route_manager_concurrent_sync_sites_does_not_drop_new_site(tmp_path: Path) -> None:
+    import threading
+
+    entered_slow = threading.Event()
+    release_slow = threading.Event()
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+
+    def resolver(domain: str) -> list[str]:
+        if domain == "slow.example":
+            entered_slow.set()
+            assert release_slow.wait(timeout=3.0)
+            return ["8.8.4.4"]
+        return ["1.1.1.1"]
+
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=resolver,
+        conn_provider=lambda kind="tcp": [],
+    )
+    store.add_sites(["slow.example"], "direct", auto_link_companions=False)
+    t1 = threading.Thread(target=lambda: manager.sync_sites(store.snapshot()["sites"]))
+    t1.start()
+    assert entered_slow.wait(timeout=2.0)
+
+    # While Thread 1 is resolving slow.example, Thread 2 adds fast.example and syncs.
+    store.add_sites(["fast.example"], "direct", auto_link_companions=False)
+    t2 = threading.Thread(target=lambda: manager.sync_sites(store.snapshot()["sites"]))
+    t2.start()
+
+    # Wait briefly to let an unsynchronized t2 race ahead, then release t1.
+    threading.Event().wait(0.05)
+    release_slow.set()
+    t1.join(timeout=3.0)
+    t2.join(timeout=3.0)
+
+    assert "1.1.1.1" in manager.owned_ips()
+    assert "8.8.4.4" in manager.owned_ips()
+
+
+def test_route_manager_cleanup_prevents_subsequent_route_additions(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: ["8.8.4.4"],
+        conn_provider=lambda kind="tcp": [],
+    )
+    store.add_sites(["example.com"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    assert "8.8.4.4" in manager.owned_ips()
+
+    manager.cleanup()
+    assert manager.owned_ips() == set()
+
+    # Post-cleanup calls must be no-ops and must not add routes.
+    assert manager.register_discovered_ips("api.example.com", ("9.8.7.6",), ttl=60) is None
+    manager.sync_sites(store.snapshot()["sites"])
+    assert manager.owned_ips() == set()
+
+
+def test_route_manager_caps_discovered_ips_per_site(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: ["8.8.4.4"],
+        conn_provider=lambda kind="tcp": [],
+    )
+    store.add_sites(["example.com"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+
+    flood_ips = [f"8.8.1.{i}" for i in range(1, 81)]
+    manager.register_discovered_ips("cdn.example.com", flood_ips, ttl=120)
+    assert len(manager._discovered_ips["example.com"]) <= 64
+
+
+def test_dns_refresh_worker_start_notify_and_stop(tmp_path: Path) -> None:
+    from bypassway.routes import DnsRefreshWorker
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    manager = RouteManager(store, backend=backend, resolver=lambda d: ["8.8.4.4"], conn_provider=lambda kind="tcp": [])
+    worker = DnsRefreshWorker(store, manager)
+    worker.start()
+    worker.notify_settings_changed()
+    worker.stop()
+    assert worker._thread is None

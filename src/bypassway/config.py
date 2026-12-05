@@ -172,7 +172,7 @@ def _sanitize_state(raw: object) -> dict:
         if isinstance(dns_raw.get("enabled"), bool):
             base["dns"]["enabled"] = dns_raw["enabled"]
         interval = dns_raw.get("interval_minutes")
-        if interval in VALID_DNS_INTERVALS:
+        if isinstance(interval, int) and not isinstance(interval, bool) and interval in VALID_DNS_INTERVALS:
             base["dns"]["interval_minutes"] = interval
 
     seen_sites: set[str] = set()
@@ -427,7 +427,11 @@ class ConfigStore:
             return self.snapshot()
 
     def set_dns_settings(self, enabled: bool, interval_minutes: int) -> dict:
-        if interval_minutes not in VALID_DNS_INTERVALS:
+        if (
+            not isinstance(interval_minutes, int)
+            or isinstance(interval_minutes, bool)
+            or interval_minutes not in VALID_DNS_INTERVALS
+        ):
             raise ValueError("Недопустимый интервал обновления DNS")
         with self._lock:
             prev_interval = self._state["dns"]["interval_minutes"]

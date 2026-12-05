@@ -317,8 +317,12 @@ def test_packet_engine_dns_sniff_quic_fallback_pid_reuse_and_counters(tmp_path: 
     assert "ip.DstAddr == 155.212.235.28" in net_args[0]
     assert dns_kwargs["flags"] == (Flag.SNIFF | Flag.RECV_ONLY)
 
-    # Sniffed inbound DNS response dispatches asynchronously without holding or re-injecting DNS packets.
+    # Outbound DNS query followed by matching inbound DNS response dispatches asynchronously.
     qname = b"\x03api\x06lamoda\x02ru\x00"
+    dns_query = struct.pack("!HHHHHH", 0x9999, 0x0100, 1, 0, 0, 0) + qname + struct.pack("!HH", 1, 1)
+    dns_query_pkt = _ipv4_udp_packet("10.119.134.186", "1.1.1.1", 55111, 53, dns_query, direction=Direction.OUTBOUND)
+    engine.process_dns_sniff_packet(dns_query_pkt)
+
     dns_payload = (
         struct.pack("!HHHHHH", 0x9999, 0x8180, 1, 1, 0, 0)
         + qname
@@ -484,4 +488,271 @@ def test_packet_engine_adds_and_cleans_up_app_host_routes(tmp_path: Path) -> Non
     # Disabling app removes only engine-owned metric-56 routes.
     engine.sync_apps([{**app_entry, "enabled": False}], _snapshot())
     assert backend.deleted == [(800, 8, "34.160.111.145", "192.168.1.1", BYPASSWAY_APP_METRIC)]
+    engine.stop()
+
+
+def test_packet_engine_stop_prevents_reopening_handles(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    handles: list[_FakeHandle] = []
+
+    def factory(*args, **kwargs):
+        h = _FakeHandle()
+        handles.append(h)
+        return h
+
+    exe_path = r"C:\Apps\game.exe"
+    engine = PacketEngine(
+        store,
+        divert_factory=factory,
+        conn_provider=lambda kind="inet": [],
+        pid_exe_resolver=lambda pid: exe_path if pid == 101 else None,
+    )
+    app_entry = {"name": "Game", "executable": "game.exe", "path": exe_path, "route": "direct", "enabled": True}
+    engine.sync_apps([app_entry], _snapshot())
+    count_before_stop = len(handles)
+    assert count_before_stop >= 2
+
+    engine.stop()
+    engine.sync_apps([app_entry], _snapshot())
+    engine.sync_site_assist(direct_site_ips={"93.184.216.34"}, dns_sniff=True, quic_fallback=True)
+    assert len(handles) == count_before_stop
+
+
+def test_packet_engine_stop_unblocks_full_dns_queue_without_callback(tmp_path: Path) -> None:
+    import queue
+    import threading
+
+    store = ConfigStore(data_dir=tmp_path)
+    discovered: list[tuple[str, tuple[str, ...], int | None]] = []
+    block_first = threading.Event()
+    entered_first = threading.Event()
+
+    def on_dns(qname: str, ips: tuple[str, ...], ttl: int | None) -> None:
+        discovered.append((qname, ips, ttl))
+        if len(discovered) == 1:
+            entered_first.set()
+            block_first.wait(timeout=2.0)
+
+    def factory(*args, **kwargs):
+        return _FakeHandle()
+
+    engine = PacketEngine(store, divert_factory=factory, on_dns_discovered=on_dns)
+    engine.sync_site_assist(direct_site_ips=set(), dns_sniff=True, quic_fallback=False)
+
+    # First item enters callback and blocks; fill the rest of the queue.
+    engine._dns_queue.put(("first.example.com", ("1.1.1.1",), 60))
+    assert entered_first.wait(timeout=1.0)
+    for i in range(engine._dns_queue.maxsize):
+        try:
+            engine._dns_queue.put_nowait((f"sub{i}.example.com", ("1.1.1.2",), 60))
+        except queue.Full:
+            break
+
+    # Stop while queue is full, then unblock the first callback.
+    stop_thread = threading.Thread(target=engine.stop)
+    stop_thread.start()
+    block_first.set()
+    stop_thread.join(timeout=2.0)
+
+    assert not stop_thread.is_alive()
+    assert len(discovered) == 1
+
+
+def test_packet_engine_does_not_hold_lock_during_send(tmp_path: Path) -> None:
+    import threading
+
+    store = ConfigStore(data_dir=tmp_path)
+    lock_free_in_send: list[bool] = []
+    engine_ref: list[PacketEngine] = []
+
+    class _LockCheckingHandle(_FakeHandle):
+        def send(self, packet, recalculate_checksum: bool = True) -> None:
+            eng = engine_ref[0]
+            acquired = [False]
+
+            def probe() -> None:
+                got = eng._lock.acquire(blocking=False)
+                if got:
+                    acquired[0] = True
+                    eng._lock.release()
+
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join(timeout=1.0)
+            lock_free_in_send.append(acquired[0])
+            super().send(packet, recalculate_checksum=recalculate_checksum)
+
+    def factory(*args, **kwargs):
+        return _LockCheckingHandle()
+
+    exe_path = r"C:\Apps\game.exe"
+    engine = PacketEngine(
+        store,
+        divert_factory=factory,
+        conn_provider=lambda kind="inet": [],
+        pid_exe_resolver=lambda pid: exe_path if pid == 101 else None,
+    )
+    engine_ref.append(engine)
+    engine.sync_apps(
+        [{"name": "Game", "executable": "game.exe", "path": exe_path, "route": "direct", "enabled": True}],
+        _snapshot(),
+    )
+    net_handle = engine._network_handle
+    engine.handle_socket_event(4, 1, 101, int(Protocol.TCP), 50000)
+
+    # 1) Unmapped inbound packet
+    in_pkt = _ipv4_tcp_packet("93.184.216.34", "192.168.1.90", 443, 50000, Direction.INBOUND)
+    engine.process_network_packet(in_pkt, net_handle, now=1.0)
+
+    # 2) Non-target outbound packet
+    other_pkt = _ipv4_tcp_packet("10.119.134.186", "93.184.216.34", 51111, 443, Direction.OUTBOUND)
+    engine.process_network_packet(other_pkt, net_handle, now=1.1)
+
+    assert lock_free_in_send == [True, True]
+    engine.stop()
+
+
+def test_packet_engine_rejects_unsolicited_dns_sniff_response(tmp_path: Path) -> None:
+    import ipaddress
+    import time
+
+    store = ConfigStore(data_dir=tmp_path)
+    discovered: list[tuple[str, tuple[str, ...], int | None]] = []
+
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeHandle(), on_dns_discovered=lambda *x: discovered.append(x))
+    engine.sync_site_assist(direct_site_ips=set(), dns_sniff=True, quic_fallback=False)
+
+    qname = b"\x03api\x06lamoda\x02ru\x00"
+    spoofed_payload = (
+        struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 1, 0, 0)
+        + qname
+        + struct.pack("!HH", 1, 1)
+        + b"\xc0\x0c"
+        + struct.pack("!HHIH", 1, 1, 75, 4)
+        + ipaddress.IPv4Address("155.212.235.28").packed
+    )
+    spoofed_pkt = _ipv4_udp_packet("1.1.1.1", "10.119.134.186", 53, 55111, spoofed_payload, direction=Direction.INBOUND)
+    engine.process_dns_sniff_packet(spoofed_pkt)
+    time.sleep(0.05)
+    assert discovered == []
+    engine.stop()
+
+
+def test_packet_engine_enforces_table_and_route_caps(tmp_path: Path) -> None:
+    from bypassway import packet_engine as pe_mod
+
+    store = ConfigStore(data_dir=tmp_path)
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeHandle())
+    for i in range(pe_mod._MAX_NAT_ENTRIES + 50):
+        engine._record_nat_entry(("k", i), ("10.0.0.1", float(i)))
+    assert len(engine._nat) <= pe_mod._MAX_NAT_ENTRIES
+
+
+def test_packet_engine_syn_replaces_stale_nat_orig_src(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    handles: list[_FakeHandle] = []
+
+    def factory(*args, **kwargs):
+        h = _FakeHandle()
+        handles.append(h)
+        return h
+
+    exe_path = r"C:\Apps\game.exe"
+    engine = PacketEngine(
+        store,
+        divert_factory=factory,
+        conn_provider=lambda kind="inet": [],
+        pid_exe_resolver=lambda pid: exe_path if pid == 101 else None,
+    )
+    engine.sync_apps(
+        [{"name": "Game", "executable": "game.exe", "path": exe_path, "route": "direct", "enabled": True}],
+        _snapshot(),
+    )
+    net_handle = handles[-1]
+    engine.handle_socket_event(4, 1, 101, int(Protocol.TCP), 55000)
+
+    # First connection from 10.119.134.186
+    pkt1 = _ipv4_tcp_packet("10.119.134.186", "93.184.216.34", 55000, 443, Direction.OUTBOUND)
+    engine.process_network_packet(pkt1, net_handle, now=1.0)
+
+    # Same 4-tuple reused on a new TCP SYN from a new VPN/local IP 10.200.0.5
+    pkt2 = _ipv4_tcp_packet("10.200.0.5", "93.184.216.34", 55000, 443, Direction.OUTBOUND)
+    engine.process_network_packet(pkt2, net_handle, now=2.0)
+
+    rev_key = (socket.AF_INET, int(Protocol.TCP), "93.184.216.34", 443, 55000)
+    assert engine._reverse[rev_key][0] == "10.200.0.5"
+    engine.stop()
+
+
+def test_packet_engine_refresh_socket_table_prunes_closed_ports(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeHandle(),
+        conn_provider=lambda kind="inet": [],
+    )
+    engine._port_owners[(int(Protocol.TCP), 44444)] = r"c:\apps\old.exe"
+    engine._refresh_socket_table(force=True, now=10.0)
+    assert (int(Protocol.TCP), 44444) not in engine._port_owners
+
+
+def test_packet_engine_tracks_inbound_ipv4_fragments(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    handles: list[_FakeHandle] = []
+
+    def factory(*args, **kwargs):
+        h = _FakeHandle()
+        handles.append(h)
+        return h
+
+    exe_path = r"C:\Apps\game.exe"
+    engine = PacketEngine(
+        store,
+        divert_factory=factory,
+        conn_provider=lambda kind="inet": [],
+        pid_exe_resolver=lambda pid: exe_path if pid == 202 else None,
+    )
+    engine.sync_apps(
+        [{"name": "Game", "executable": "game.exe", "path": exe_path, "route": "direct", "enabled": True}],
+        _snapshot(),
+    )
+    net_handle = handles[-1]
+    engine.handle_socket_event(4, 5, 202, int(Protocol.UDP), 59000)
+
+    # Establish NAT mapping via outbound packet first.
+    out_pkt = _ipv4_udp_packet("10.119.134.186", "93.184.216.34", 59000, 27015, b"ping", direction=Direction.OUTBOUND)
+    engine.process_network_packet(out_pkt, net_handle, now=1.0)
+
+    # Inbound first fragment (UDP header + MF=1)
+    in_frag1 = _ipv4_udp_packet(
+        "93.184.216.34",
+        "192.168.1.90",
+        27015,
+        59000,
+        b"B" * 16,
+        direction=Direction.INBOUND,
+        ident=0x3333,
+        frag_off=0,
+        mf=True,
+    )
+    engine.process_network_packet(in_frag1, net_handle, now=1.1)
+    assert net_handle.sent[-1][0].dst_addr == "10.119.134.186"
+
+    # Inbound trailing fragment (frag_off > 0, no UDP header)
+    trailing_ip_hdr = struct.pack(
+        "!BBHHHBBH4s4s",
+        0x45,
+        0,
+        28,
+        0x3333,
+        2,
+        64,
+        int(Protocol.UDP),
+        0,
+        socket.inet_aton("93.184.216.34"),
+        socket.inet_aton("192.168.1.90"),
+    )
+    in_frag2 = pydivert.Packet(trailing_ip_hdr + b"12345678", interface=(8, 0), direction=Direction.INBOUND)
+    engine.process_network_packet(in_frag2, net_handle, now=1.2)
+    assert net_handle.sent[-1][0].dst_addr == "10.119.134.186"
     engine.stop()

@@ -296,3 +296,69 @@ def test_bridge_titlebar_mode_and_window_actions(tmp_path: Path) -> None:
     assert bridge.window_close()["ok"] is True
     assert events == [("minimize", None), ("toggle_maximize", None), ("hit_drag", 2), ("close", None)]
     bridge.shutdown()
+
+
+def test_bridge_shutdown_is_idempotent(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    calls: list[str] = []
+
+    class _SpyRoutes:
+        def cleanup(self) -> int:
+            calls.append("routes.cleanup")
+            return 0
+
+    class _SpyEngine:
+        def set_dns_callback(self, cb) -> None:
+            pass
+
+        def stop(self) -> None:
+            calls.append("engine.stop")
+
+    class _SpyDnsWorker:
+        def set_on_routes_updated(self, cb) -> None:
+            pass
+
+        def stop(self) -> None:
+            calls.append("dns.stop")
+
+    bridge = Bridge(
+        store,
+        routes=_SpyRoutes(),  # type: ignore[arg-type]
+        dns_worker=_SpyDnsWorker(),  # type: ignore[arg-type]
+        packet_engine=_SpyEngine(),  # type: ignore[arg-type]
+    )
+    bridge.shutdown()
+    bridge.shutdown()
+    assert calls == ["dns.stop", "engine.stop", "routes.cleanup"]
+
+
+def test_bridge_refresh_dns_now_distinguishes_dns_failure_from_no_sites(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    store.add_sites(["example.com"], "direct", auto_link_companions=False)
+    routes = RouteManager(
+        store,
+        backend=_FakeRouteBackend(
+            NetworkSnapshot(
+                gateway="192.168.1.1",
+                interface_index=1,
+                interface_luid=100,
+                adapter_name="Eth",
+                local_ip="192.168.1.2",
+                local_ip6=None,
+                vpn_interfaces=(),
+                vpn_status="Не обнаружен",
+                routes=(),
+            )
+        ),
+        resolver=lambda _d: [],
+    )
+    bridge = Bridge(
+        store,
+        routes=routes,
+        packet_engine=PacketEngine(store, divert_factory=lambda *a, **kw: _FakeDivert(), conn_provider=lambda kind="inet": []),
+        autostart_checker=lambda: False,
+    )
+    res = bridge.refresh_dns_now()
+    assert res["ok"] is True
+    assert "Нет активных прямых сайтов" not in res["message"]
+    bridge.shutdown()

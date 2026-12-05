@@ -282,3 +282,52 @@ def test_reset_tcp_connections_filters_by_ips_local_and_pid() -> None:
     )
     assert n_direct == 1
     assert direct_resets == [("192.168.1.90", 50002, "188.40.167.81", 443)]
+
+
+def test_query_dns_a_connects_to_target_server(monkeypatch) -> None:
+    from bypassway import network
+
+    connected: list[tuple[str, int]] = []
+    sent: list[bytes] = []
+
+    class _FakeUdpSock:
+        def settimeout(self, t: float) -> None:
+            pass
+
+        def connect(self, addr: tuple[str, int]) -> None:
+            connected.append(addr)
+
+        def send(self, data: bytes) -> int:
+            sent.append(data)
+            return len(data)
+
+        def recv(self, size: int) -> bytes:
+            txid = struct.unpack("!H", sent[-1][:2])[0]
+            qname = b"\x07example\x03com\x00"
+            hdr = struct.pack("!HHHHHH", txid, 0x8180, 1, 1, 0, 0)
+            q = qname + struct.pack("!HH", 1, 1)
+            ans = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4) + ipaddress.IPv4Address("93.184.216.34").packed
+            return hdr + q + ans
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(network.socket, "socket", lambda *a, **kw: _FakeUdpSock())
+    res = network.query_dns_a("example.com", "192.168.1.1")
+    assert connected == [("192.168.1.1", 53)]
+    assert res.ips == ("93.184.216.34",)
+
+
+def test_read_dns_name_rejects_out_of_bounds_pointer_and_loop() -> None:
+    import pytest
+    from bypassway.network import _read_dns_name
+
+    # Compression pointer pointing past end of packet (0xC0FF in a 16-byte packet).
+    bad_oob = b"\x00" * 12 + b"\xc0\xff\x00\x00"
+    with pytest.raises(ValueError):
+        _read_dns_name(bad_oob, 12)
+
+    # Self-referential pointer loop at offset 12 (0xC00C).
+    bad_loop = b"\x00" * 12 + b"\xc0\x0c"
+    with pytest.raises(ValueError):
+        _read_dns_name(bad_loop, 12)

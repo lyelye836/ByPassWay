@@ -18,9 +18,9 @@
 
 ## Русский
 
-### Быстрый старт (готовый `.exe`)
+### Быстрый старт
 
-1. Скачайте `BypassWay.exe` (или архив с релизом) на странице [Releases](https://github.com/lyelye625/ByPassWay/releases/latest).
+1. Скачайте установщик `BypassWay-v...-windows-setup.exe` (рекомендуется) или архив `BypassWay-v...-windows-portable.zip` на странице [Releases](https://github.com/lyelye625/ByPassWay/releases/latest) *(также доступен отдельный `BypassWay.exe` single-file, но антивирусы чаще дают на него ложные срабатывания)*.
 2. Запустите файл и подтвердите запрос прав администратора (UAC) — они нужны для изменения системных маршрутов Windows и запуска драйвера WinDivert.
 3. Добавьте нужный сайт или приложение, включите переключатель — трафик пойдёт напрямую.
 
@@ -137,9 +137,9 @@ Split tunneling for Windows with a clean desktop interface.
 
 **[Download BypassWay for Windows](https://github.com/lyelye625/ByPassWay/releases/latest)**
 
-### Quick Start (Standalone `.exe`)
+### Quick Start
 
-1. Download `BypassWay.exe` (or the release archive) from [Releases](https://github.com/lyelye625/ByPassWay/releases/latest).
+1. Download the installer `BypassWay-v...-windows-setup.exe` (recommended) or `BypassWay-v...-windows-portable.zip` from [Releases](https://github.com/lyelye625/ByPassWay/releases/latest) *(a standalone single-file `BypassWay.exe` is also provided, though antivirus heuristics flag single-file PyInstaller binaries more often)*.
 2. Run the file and accept the administrator prompt (UAC) — required to manage Windows routes and load the WinDivert driver.
 3. Add a website or application and toggle it on — its traffic will go directly through your regular connection.
 
