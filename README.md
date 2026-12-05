@@ -12,7 +12,9 @@
 
 ![BypassWay UI](docs/screenshot.png)
 
-**[Скачать BypassWay для Windows](https://github.com/lyelye625/ByPassWay/releases/latest)** · [Быстрый старт](#быстрый-старт-готовый-exe) · [Возможности](#возможности) · [Совместимость с VPN](#совместимость-с-vpn) · [English](#english)
+**[Скачать BypassWay для Windows](https://github.com/lyelye625/ByPassWay/releases/latest)** · [Быстрый старт](#быстрый-старт) · [Возможности](#возможности) · [Совместимость с VPN](#совместимость-с-vpn) · [English](#english)
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
 ---
 
