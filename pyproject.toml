@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bypassway"
-version = "0.1.1"
+version = "0.1.2"
 description = "Windows split-tunneling manager for websites and applications"
 readme = "README.md"
 license = "MIT"
@@ -15,7 +15,7 @@ license-files = [
     "LICENSE-PSUTIL-BSD-3.txt",
 ]
 authors = [
-    { name = "lyelye625" },
+    { name = "lyelye836" },
 ]
 requires-python = ">=3.11"
 dependencies = [
@@ -33,9 +33,9 @@ build = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/lyelye625/ByPassWay"
-Repository = "https://github.com/lyelye625/ByPassWay"
-Issues = "https://github.com/lyelye625/ByPassWay/issues"
+Homepage = "https://github.com/lyelye836/ByPassWay"
+Repository = "https://github.com/lyelye836/ByPassWay"
+Issues = "https://github.com/lyelye836/ByPassWay/issues"
 
 [project.gui-scripts]
 bypassway = "bypassway.main:main"

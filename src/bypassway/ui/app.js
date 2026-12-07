@@ -289,7 +289,7 @@ function renderSettingsView() {
     [
       ["Программа", "BypassWay"],
       ["Версия", s.version || "0.1.0"],
-      ["Разработчик", "lyelye625"],
+      ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]
       .map(([k, v]) => `<div class="kv"><span>${k}</span><span>${esc(v)}</span></div>`)
@@ -982,6 +982,7 @@ if (resizeEdges) {
   });
 }
 
+render();
 if (api()) {
   init();
 } else {

@@ -2,6 +2,10 @@
 
 ## Русский
 
+### 0.1.2 — 2026-12-05
+
+- Исправлен пустой тёмно-серый экран при запуске на части систем: удалён конфликтный CSP-тег на `file://`, добавлен мгновенный рендер каркаса интерфейса до ответа `get_state`, изолирован `storage_path` WebView2 в `%LOCALAPPDATA%\BypassWay\webview2`, добавлено логирование ошибок `pywebview` в `crash.log` и убран лишний перезапуск UAC в установщике.
+
 ### 0.1.1 — 2026-12-05
 
 - Устранено периодическое аварийное завершение (`Access Violation` / ошибка удаления `_MEI*`): добавлено копирование нативных таблиц `iphlpapi.dll` до `FreeMibTable`, заданы явные сигнатуры `ctypes` и добавлены глобальные перехватчики исключений с записью в `crash.log`.
@@ -22,6 +26,10 @@
 ---
 
 ## English
+
+### 0.1.2 — 2026-12-05
+
+- Fixed blank dark-grey window on startup on some systems: removed restrictive `file://` CSP meta tag, rendered the UI shell immediately before `get_state`, isolated WebView2 `storage_path` to `%LOCALAPPDATA%\BypassWay\webview2`, routed `pywebview` errors to `crash.log`, and removed redundant `runascurrentuser` relaunch from the installer.
 
 ### 0.1.1 — 2026-12-05
 

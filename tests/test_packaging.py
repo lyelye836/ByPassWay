@@ -58,7 +58,7 @@ def test_settings_and_about_fields() -> None:
     assert "Права администратора" not in app_js
     assert "Сторонние /32 маршруты" not in app_js
     assert "Сторонние библиотеки" not in app_js
-    assert '["Разработчик", "lyelye625"]' in app_js
+    assert '["Разработчик", "lyelye836"]' in app_js
 
 
 def test_default_titlebar_mode_reads_frozen_marker(monkeypatch, tmp_path: Path) -> None:
@@ -91,4 +91,19 @@ def test_build_script_installer_and_release_workflow_configured() -> None:
     assert "pytest" in wf_text
     assert "build.ps1" in wf_text
     assert "SHA256SUMS.txt" in wf_text
+
+
+def test_ui_and_webview_startup_settings() -> None:
+    root = Path(__file__).resolve().parents[1]
+    index_html = (root / "src" / "bypassway" / "ui" / "index.html").read_text(encoding="utf-8")
+    assert "Content-Security-Policy" not in index_html
+
+    app_js = (root / "src" / "bypassway" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "render();\nif (api())" in app_js or "render();\r\nif (api())" in app_js
+
+    main_py = (root / "src" / "bypassway" / "main.py").read_text(encoding="utf-8")
+    assert "storage_path" in main_py
+
+    iss_text = (root / "scripts" / "installer.iss").read_text(encoding="utf-8")
+    assert "runascurrentuser" not in iss_text
 

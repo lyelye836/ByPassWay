@@ -5,6 +5,7 @@ import atexit
 import ctypes
 from datetime import datetime
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -422,6 +423,8 @@ def run(
     start_kwargs: dict[str, object] = {
         "func": startup,
         "args": (main_window,),
+        "storage_path": str(store.data_dir / "webview2"),
+        "private_mode": False,
     }
     if icon is not None:
         start_kwargs["icon"] = str(icon)
@@ -476,6 +479,17 @@ def _install_crash_handlers(data_dir: Path) -> None:
 
     sys.excepthook = handle_sys
     threading.excepthook = handle_thread
+
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        pw_logger = logging.getLogger("pywebview")
+        pw_logger.setLevel(logging.WARNING)
+        if not any(isinstance(h, logging.FileHandler) for h in pw_logger.handlers):
+            fh = logging.FileHandler(data_dir / "crash.log", encoding="utf-8")
+            fh.setFormatter(logging.Formatter("[%(asctime)s] (%(name)s %(levelname)s) %(message)s"))
+            pw_logger.addHandler(fh)
+    except Exception:
+        pass
 
     try:
         from System.Windows.Forms import Application, UnhandledExceptionMode

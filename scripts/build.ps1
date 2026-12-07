@@ -68,7 +68,7 @@ VSVersionInfo(
       [
       StringTable(
         '040904B0',
-        [StringStruct('CompanyName', 'lyelye625'),
+        [StringStruct('CompanyName', 'lyelye836'),
         StringStruct('FileDescription', 'BypassWay - Windows Split-Tunneling Manager'),
         StringStruct('FileVersion', '$Version'),
         StringStruct('InternalName', '$ExeName'),

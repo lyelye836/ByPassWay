@@ -1,7 +1,7 @@
 # BypassWay
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
-![Release](https://img.shields.io/github/v/release/lyelye625/ByPassWay?style=flat-square)
+![Release](https://img.shields.io/github/v/release/lyelye836/ByPassWay?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
 
 Раздельное туннелирование (split tunneling) для Windows с простым интерфейсом.
@@ -12,7 +12,7 @@
 
 ![BypassWay UI](docs/screenshot.png)
 
-**[Скачать BypassWay для Windows](https://github.com/lyelye625/ByPassWay/releases/latest)** · [Быстрый старт](#быстрый-старт) · [Возможности](#возможности) · [Совместимость с VPN](#совместимость-с-vpn) · [English](#english)
+**[Скачать BypassWay для Windows](https://github.com/lyelye836/ByPassWay/releases/latest)** · [Быстрый старт](#быстрый-старт) · [Возможности](#возможности) · [Совместимость с VPN](#совместимость-с-vpn) · [English](#english)
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 
@@ -22,7 +22,7 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 ### Быстрый старт
 
-1. Скачайте установщик `BypassWay-v...-windows-setup.exe` (рекомендуется) или архив `BypassWay-v...-windows-portable.zip` на странице [Releases](https://github.com/lyelye625/ByPassWay/releases/latest) *(также доступен отдельный `BypassWay.exe` single-file, но антивирусы чаще дают на него ложные срабатывания)*.
+1. Скачайте установщик `BypassWay-v...-windows-setup.exe` (рекомендуется) или архив `BypassWay-v...-windows-portable.zip` на странице [Releases](https://github.com/lyelye836/ByPassWay/releases/latest) *(также доступен отдельный `BypassWay.exe` single-file, но антивирусы чаще дают на него ложные срабатывания)*.
 2. Запустите файл и подтвердите запрос прав администратора (UAC) — они нужны для изменения системных маршрутов Windows и запуска драйвера WinDivert.
 3. Добавьте нужный сайт или приложение, включите переключатель — трафик пойдёт напрямую.
 
@@ -68,7 +68,7 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 **Запуск из исходников:**
 
 ```powershell
-git clone https://github.com/lyelye625/ByPassWay.git
+git clone https://github.com/lyelye836/ByPassWay.git
 cd ByPassWay
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -137,11 +137,11 @@ Split tunneling for Windows with a clean desktop interface.
 - **Games & regional apps** — route directly with no extra VPN latency.
 - **Everything else** — keeps going through your VPN as usual.
 
-**[Download BypassWay for Windows](https://github.com/lyelye625/ByPassWay/releases/latest)**
+**[Download BypassWay for Windows](https://github.com/lyelye836/ByPassWay/releases/latest)**
 
 ### Quick Start
 
-1. Download the installer `BypassWay-v...-windows-setup.exe` (recommended) or `BypassWay-v...-windows-portable.zip` from [Releases](https://github.com/lyelye625/ByPassWay/releases/latest) *(a standalone single-file `BypassWay.exe` is also provided, though antivirus heuristics flag single-file PyInstaller binaries more often)*.
+1. Download the installer `BypassWay-v...-windows-setup.exe` (recommended) or `BypassWay-v...-windows-portable.zip` from [Releases](https://github.com/lyelye836/ByPassWay/releases/latest) *(a standalone single-file `BypassWay.exe` is also provided, though antivirus heuristics flag single-file PyInstaller binaries more often)*.
 2. Run the file and accept the administrator prompt (UAC) — required to manage Windows routes and load the WinDivert driver.
 3. Add a website or application and toggle it on — its traffic will go directly through your regular connection.
 
@@ -187,7 +187,7 @@ Split tunneling for Windows with a clean desktop interface.
 **Running from source:**
 
 ```powershell
-git clone https://github.com/lyelye625/ByPassWay.git
+git clone https://github.com/lyelye836/ByPassWay.git
 cd ByPassWay
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1

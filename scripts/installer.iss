@@ -10,9 +10,9 @@ AppId={{8F7C47A6-8C6C-4AB1-BAD8-9864FDE9D66B}
 AppName=BypassWay
 AppVersion={#MyAppVersion}
 AppVerName=BypassWay {#MyAppVersion}
-AppPublisher=lyelye625
-AppPublisherURL=https://github.com/lyelye625/ByPassWay
-AppSupportURL=https://github.com/lyelye625/ByPassWay/issues
+AppPublisher=lyelye836
+AppPublisherURL=https://github.com/lyelye836/ByPassWay
+AppSupportURL=https://github.com/lyelye836/ByPassWay/issues
 DefaultDirName={autopf}\BypassWay
 DefaultGroupName=BypassWay
 DisableProgramGroupPage=yes
@@ -45,4 +45,4 @@ Name: "{group}\{cm:UninstallProgram,BypassWay}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\BypassWay"; Filename: "{app}\{#MyAppExeName}.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}.exe"; Description: "{cm:LaunchProgram,BypassWay}"; Flags: nowait postinstall skipifsilent runascurrentuser
+Filename: "{app}\{#MyAppExeName}.exe"; Description: "{cm:LaunchProgram,BypassWay}"; Flags: nowait postinstall skipifsilent
