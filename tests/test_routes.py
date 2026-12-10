@@ -421,3 +421,408 @@ def test_dns_refresh_worker_start_notify_and_stop(tmp_path: Path) -> None:
     worker.notify_settings_changed()
     worker.stop()
     assert worker._thread is None
+
+
+def test_gateway_change_reapplies_all_direct_sites(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    dns_map = {"a.example": ["1.1.1.1"], "b.example": ["2.2.2.2"]}
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: list(dns_map[d]),
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["a.example", "b.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    assert {row[2] for row in backend.added} == {"1.1.1.1", "2.2.2.2"}
+
+    # Gateway/interface changes, but the old /32 routes are still in the snapshot.
+    old_routes = tuple(backend.snapshot().routes)
+    backend.added.clear()
+    backend.deleted.clear()
+    backend.set_snapshot(
+        replace(
+            backend.snapshot(),
+            gateway="192.168.2.1",
+            interface_index=9,
+            interface_luid=900,
+            local_ip="192.168.2.90",
+            routes=old_routes,
+        )
+    )
+
+    manager.sync_sites(store.snapshot()["sites"])
+
+    assert {row[2] for row in backend.added} == {"1.1.1.1", "2.2.2.2"}
+    assert manager.site_statuses()["a.example"]["state"] == "active"
+    assert manager.site_statuses()["b.example"]["state"] == "active"
+
+
+def test_passive_discovery_after_gateway_change_reapplies_all_sites(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    dns_map = {"a.example": ["1.1.1.1"], "b.example": ["2.2.2.2"]}
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: list(dns_map[d]),
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["a.example", "b.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+
+    old_routes = tuple(backend.snapshot().routes)
+    backend.added.clear()
+    backend.deleted.clear()
+    backend.set_snapshot(
+        replace(
+            backend.snapshot(),
+            gateway="192.168.2.1",
+            interface_index=9,
+            interface_luid=900,
+            local_ip="192.168.2.90",
+            routes=old_routes,
+        )
+    )
+
+    result = manager.register_discovered_ips("sub.a.example", ("3.3.3.3",), ttl=120)
+
+    assert result is not None
+    assert {row[2] for row in backend.added} == {"1.1.1.1", "2.2.2.2", "3.3.3.3"}
+    assert manager.site_statuses()["b.example"]["state"] == "active"
+
+
+def test_route_manager_readds_externally_deleted_route(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: ["1.1.1.1"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+
+    # Someone removes the /32 outside the app while the site stays active.
+    backend.set_snapshot(replace(backend.snapshot(), routes=()))
+    backend.added.clear()
+    manager.sync_sites(store.snapshot()["sites"])
+
+    assert [row[2] for row in backend.added] == ["1.1.1.1"]
+
+
+def test_route_manager_keeps_ownership_when_add_fails_with_exists(tmp_path: Path) -> None:
+    class _ExistsBackend(FakeRouteBackend):
+        def add_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            raise FileExistsError("concurrent route")
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = _ExistsBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: ["1.1.1.1"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    manager._owned_routes["1.1.1.1"] = (800, 8, "192.168.1.1")
+
+    _ok, conflict, _no_admin, _err, _added = manager._apply_ips_for_domain(
+        ["1.1.1.1"], backend.snapshot(), {}
+    )
+
+    assert conflict == 1
+    assert manager.owned_ips() == {"1.1.1.1"}
+    assert manager.cleanup() == 1
+
+
+def test_dns_failure_clears_stale_route_and_quic_state(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    fail = [False]
+
+    def resolver(_: str) -> list[str]:
+        if fail[0]:
+            raise ValueError("DNS down")
+        return ["1.1.1.1"]
+
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=resolver,
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    assert manager.routed_site_ips() == {"1.1.1.1"}
+
+    fail[0] = True
+    summary = manager.sync_sites(store.snapshot()["sites"], force_resolve=True)
+
+    assert summary["removed"] == 1
+    assert manager.routed_site_ips() == set()
+    assert manager.site_statuses()["a.example"]["state"] == "error"
+    assert "a.example" not in manager._domain_ttl_info
+
+
+def test_sync_sites_concurrent_with_passive_discovery_no_false_conflict(tmp_path: Path) -> None:
+    import threading
+
+    class _StrictBackend(FakeRouteBackend):
+        def add_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            for r in self._snapshot.routes:
+                if r.prefix == f"{ip}/32" and r.interface_index == interface_index and r.next_hop == gateway:
+                    raise FileExistsError(f"Route {ip}/32 exists")
+            super().add_host_route(interface_luid, interface_index, ip, gateway, metric)
+
+    store = ConfigStore(data_dir=tmp_path)
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    backend = _StrictBackend(_base_snapshot())
+    in_dns = threading.Event()
+    go_dns = threading.Event()
+    gate_armed = [False]
+
+    def resolver(_: str) -> list[str]:
+        if gate_armed[0]:
+            in_dns.set()
+            assert go_dns.wait(timeout=3.0)
+        return ["1.1.1.1"]
+
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=resolver,
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *a: False,
+    )
+    manager.sync_sites(store.snapshot()["sites"])
+    gate_armed[0] = True
+
+    t = threading.Thread(target=lambda: manager.sync_sites(store.snapshot()["sites"], force_resolve=True))
+    t.start()
+    assert in_dns.wait(timeout=2.0)
+
+    disc_t = threading.Thread(target=lambda: manager.register_discovered_ips("sub.a.example", ("2.2.2.2",), ttl=120))
+    disc_t.start()
+    go_dns.set()
+    t.join(timeout=3.0)
+    disc_t.join(timeout=3.0)
+
+    status = manager.site_statuses()["a.example"]
+    assert status["state"] == "active"
+    assert "1.1.1.1" in status["ips"]
+    assert "2.2.2.2" in status["ips"]
+
+
+def test_invalidate_changed_gateway_keeps_ownership_on_delete_error(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    class _FailDeleteBackend(FakeRouteBackend):
+        def __init__(self, snap: NetworkSnapshot) -> None:
+            super().__init__(snap)
+            self.fail_delete = False
+
+        def delete_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            if self.fail_delete:
+                raise OSError("transient delete error")
+            super().delete_host_route(interface_luid, interface_index, ip, gateway, metric)
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = _FailDeleteBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda _: ["1.1.1.1"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *a: False,
+    )
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    assert "1.1.1.1" in manager.owned_ips()
+
+    backend.fail_delete = True
+    new_snap = replace(backend.snapshot(), gateway="192.168.2.1", interface_index=9, interface_luid=900)
+    removed = manager._invalidate_changed_gateway_routes(new_snap)
+    assert removed == set()
+    assert "1.1.1.1" in manager.owned_ips()
+
+
+def test_dns_refresh_worker_survives_transient_exception(tmp_path: Path) -> None:
+    import threading
+    from bypassway.routes import DnsRefreshWorker
+
+    store = ConfigStore(data_dir=tmp_path)
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    calls = [0]
+    recovered = threading.Event()
+
+    class _FlakyRoutes:
+        def next_refresh_delay(self, _max_sec: int) -> float:
+            return 0.01
+
+        def refresh_due_sites(self, _sites: list[dict], *, max_interval_sec: int) -> dict[str, object]:
+            calls[0] += 1
+            if calls[0] == 1:
+                raise OSError("transient snapshot failure")
+            recovered.set()
+            return {"added": 0, "removed": 0}
+
+    worker = DnsRefreshWorker(store, _FlakyRoutes())  # type: ignore[arg-type]
+    # Patch backoff constant via monkeypatch-free short wakeup: wakeup after 1st error triggers retry.
+    worker.start()
+    try:
+        for _ in range(40):
+            if calls[0] >= 1:
+                worker.notify_settings_changed()
+                break
+            threading.Event().wait(0.02)
+        assert recovered.wait(timeout=2.0)
+        assert worker._thread is not None and worker._thread.is_alive()
+    finally:
+        worker.stop()
+
+
+def test_network_monitor_debounces_and_fires_on_adapter_change() -> None:
+    from dataclasses import replace
+    from bypassway.routes import NetworkMonitor
+
+    now = [100.0]
+    current_snap = [_base_snapshot()]
+    fired: list[NetworkSnapshot] = []
+
+    mon = NetworkMonitor(
+        lambda: current_snap[0],
+        on_network_changed=lambda s: fired.append(s),
+        debounce_sec=1.5,
+        clock=lambda: now[0],
+    )
+    # Initial baseline establishes signature without firing.
+    assert mon.check_once() is False
+    assert fired == []
+
+    # Intermediate DHCP state (no gateway) starts debounce window.
+    now[0] = 105.0
+    current_snap[0] = replace(_base_snapshot(), gateway=None, local_ip=None)
+    assert mon.check_once() is False
+    assert fired == []
+
+    # Adapter settles on new IP/gateway before debounce expires -> timer resets.
+    now[0] = 105.8
+    settled = replace(_base_snapshot(), interface_index=9, interface_luid=900, gateway="192.168.2.1", local_ip="192.168.2.50")
+    current_snap[0] = settled
+    assert mon.check_once() is False
+    assert fired == []
+
+    # Still within 1.5s of settled state.
+    now[0] = 106.8
+    assert mon.check_once() is False
+
+    # Past debounce window -> fires exactly once with settled snapshot.
+    now[0] = 107.5
+    assert mon.check_once() is True
+    assert len(fired) == 1
+    assert fired[0].gateway == "192.168.2.1"
+    # Subsequent identical polls do not re-fire.
+    now[0] = 112.0
+    assert mon.check_once() is False
+
+
+def test_route_manager_pause_clears_routes_and_blocks_discovery(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda _: ["1.1.1.1"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *a: False,
+    )
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    assert manager.owned_ips() == {"1.1.1.1"}
+
+    # Pausing removes all owned routes and blocks passive DNS additions.
+    summary = manager.sync_sites(store.snapshot()["sites"], paused=True)
+    assert summary["removed"] == 1
+    assert summary["remaining"] == 0
+    assert manager.owned_ips() == set()
+    assert manager.site_statuses()["a.example"]["state"] == "paused"
+    assert manager.register_discovered_ips("sub.a.example", ("2.2.2.2",), ttl=120) is None
+    assert manager.owned_ips() == set()
+
+    # Resuming restores the route without modifying user site rules.
+    resumed = manager.sync_sites(store.snapshot()["sites"], paused=False)
+    assert resumed["added"] == 1
+    assert manager.owned_ips() == {"1.1.1.1"}
+    assert manager.site_statuses()["a.example"]["state"] == "active"
+
+
+def test_refresh_due_sites_does_not_unpause_route_manager(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda _: ["1.1.1.1"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *a: False,
+    )
+    store.add_sites(["a.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"], paused=True)
+    assert manager.owned_ips() == set()
+
+    # Even if DnsRefreshWorker races and calls refresh_due_sites, paused state must hold.
+    res = manager.refresh_due_sites(store.snapshot()["sites"], max_interval_sec=60)
+    assert res["added"] == 0
+    assert manager.owned_ips() == set()
+
+
+def test_network_monitor_stop_prevents_callbacks_and_supports_restart() -> None:
+    from dataclasses import replace
+    from bypassway.routes import NetworkMonitor
+
+    calls = [0]
+    fired: list[NetworkSnapshot] = []
+    snaps = [_base_snapshot(), replace(_base_snapshot(), gateway="192.168.9.1")]
+    idx = [0]
+
+    def provider() -> NetworkSnapshot:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise OSError("transient snapshot error")
+        return snaps[idx[0]]
+
+    mon = NetworkMonitor(provider, on_network_changed=lambda s: fired.append(s), poll_interval=0.05, debounce_sec=0.0)
+    mon.start()
+    try:
+        # Repeat start is idempotent.
+        t1 = mon._thread
+        mon.start()
+        assert mon._thread is t1
+        assert t1 is not None and t1.is_alive()
+    finally:
+        mon.stop()
+    assert mon._thread is None
+
+    # After stop(), check_once must never fire callbacks even if network changed.
+    idx[0] = 1
+    assert mon.check_once() is False
+    assert fired == []
+
+    # Monitor can be started and stopped cleanly again.
+    mon.start()
+    assert mon._thread is not None and mon._thread.is_alive()
+    mon.stop()
+    assert mon._thread is None

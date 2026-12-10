@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 import threading
+import time
 from typing import Any, Callable
 
 from bypassway import __version__
@@ -11,7 +13,7 @@ from bypassway.diagnostics import diagnose_domain, find_external_host_routes
 from bypassway.discovery import DiscoveryResult, discover_related_domains
 from bypassway.packet_engine import PacketEngine
 from bypassway.processes import RunningProgram, list_running_programs
-from bypassway.routes import DnsRefreshWorker, RouteManager
+from bypassway.routes import DnsRefreshWorker, NetworkMonitor, RouteManager
 from bypassway.system import is_admin, is_autostart_enabled, set_autostart
 
 
@@ -24,6 +26,7 @@ class Bridge:
         routes: RouteManager | None = None,
         dns_worker: DnsRefreshWorker | None = None,
         packet_engine: PacketEngine | None = None,
+        net_monitor: NetworkMonitor | None = None,
         process_lister: Callable[[], list[RunningProgram]] | None = None,
         autostart_setter: Callable[[bool], None] | None = None,
         autostart_checker: Callable[[], bool] | None = None,
@@ -35,6 +38,7 @@ class Bridge:
         self._routes = routes or RouteManager(store)
         self._dns_worker = dns_worker
         self._packet_engine = packet_engine or PacketEngine(store)
+        self._net_monitor = net_monitor
         self._process_lister = process_lister or list_running_programs
         self._autostart_setter = autostart_setter or set_autostart
         self._autostart_checker = autostart_checker or is_autostart_enabled
@@ -45,6 +49,8 @@ class Bridge:
         self._packet_engine.set_dns_callback(self._on_dns_discovered)
         if self._dns_worker is not None:
             self._dns_worker.set_on_routes_updated(self._sync_site_assist_now)
+        if self._net_monitor is not None:
+            self._net_monitor.set_on_network_changed(self._on_network_changed)
 
         self._window: Any = None
         self._on_show_main: Callable[[], None] | None = None
@@ -56,6 +62,10 @@ class Bridge:
         self._on_window_action: Callable[[str, int | None], dict[str, Any]] | None = None
         self._shutdown_lock = threading.Lock()
         self._shut_down = False
+        self._pause_warning: str | None = None
+        self._autostart_cache: tuple[float, bool] | None = None
+        self._autostart_cache_lock = threading.Lock()
+        self._autostart_cache_ttl = 15.0
 
     def attach_window(self, window: Any) -> None:
         self._window = window
@@ -97,14 +107,18 @@ class Bridge:
                 app["status"] = st
 
         try:
-            state["autostart"] = bool(self._autostart_checker())
-        except OSError:
+            state["autostart"] = self._autostart_state()
+        except (OSError, subprocess.SubprocessError):
+            # Keep the persisted value if the external query fails or times out.
             pass
 
         state["version"] = __version__
         state["titlebar_mode"] = self._titlebar_mode
+        state["packet_stats"] = self._packet_engine.packet_stats()
+        state["pause_warning"] = self._pause_warning
         state["data_dir"] = str(self._store.data_dir)
         state["recommended"] = RECOMMENDED_SITES
+        owned_all = self._routes.owned_ips() | self._packet_engine.owned_app_ips()
         state["network"] = {
             "gateway": snap.gateway or (snap.error or "Не найден"),
             "adapter": snap.adapter_name or "—",
@@ -112,9 +126,28 @@ class Bridge:
             "local_ip6": snap.local_ip6 or "Отсутствует",
             "vpn": snap.vpn_status,
             "is_admin": is_admin(),
-            "external_routes_count": len(find_external_host_routes(snap, self._routes.owned_ips())),
+            "external_routes_count": len(find_external_host_routes(snap, owned_all)),
         }
         return state
+
+    def _autostart_state(self) -> bool:
+        now = time.monotonic()
+        with self._autostart_cache_lock:
+            cached = self._autostart_cache
+            if cached is not None and (now - cached[0]) < self._autostart_cache_ttl:
+                return cached[1]
+        try:
+            value = bool(self._autostart_checker())
+        except (OSError, subprocess.SubprocessError):
+            # Negative cache: a wedged schtasks must not block every state build.
+            value = bool(self._store.snapshot()["autostart"])
+        with self._autostart_cache_lock:
+            self._autostart_cache = (time.monotonic(), value)
+        return value
+
+    def _remember_autostart_state(self, enabled: bool) -> None:
+        with self._autostart_cache_lock:
+            self._autostart_cache = (time.monotonic(), enabled)
 
     def _emit_state_changed(self, state: dict[str, Any]) -> None:
         if self._on_state_changed is not None:
@@ -126,11 +159,13 @@ class Bridge:
             if notify and "state" in payload:
                 self._emit_state_changed(payload["state"])
             return {"ok": True, **payload}
-        except (ValueError, KeyError, PermissionError, OSError) as exc:
+        except (ValueError, KeyError, PermissionError, OSError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
             return {"ok": False, "error": str(exc)}
 
     def _sync_sites_now(self, *, force_resolve: bool = False) -> dict[str, object]:
-        summary = self._routes.sync_sites(self._store.snapshot()["sites"], force_resolve=force_resolve)
+        state = self._store.snapshot()
+        paused = bool(state.get("paused", False))
+        summary = self._routes.sync_sites(state["sites"], force_resolve=force_resolve, paused=paused)
         self._sync_site_assist_now()
         if self._dns_worker is not None:
             self._dns_worker.notify_settings_changed()
@@ -138,6 +173,15 @@ class Bridge:
 
     def _sync_site_assist_now(self) -> None:
         state = self._store.snapshot()
+        paused = bool(state.get("paused", False))
+        if paused:
+            self._packet_engine.sync_site_assist(
+                direct_site_ips=set(),
+                dns_sniff=False,
+                quic_fallback=False,
+                paused=True,
+            )
+            return
         has_direct = any(s.get("enabled") and s.get("route") == "direct" for s in state["sites"])
         has_sub_direct = any(
             s.get("enabled")
@@ -149,22 +193,34 @@ class Bridge:
             direct_site_ips=self._routes.routed_site_ips() if has_direct else set(),
             dns_sniff=has_sub_direct,
             quic_fallback=bool(state.get("quic_fallback", True)) and has_direct,
+            paused=False,
         )
 
     def _on_dns_discovered(self, qname: str, ips: tuple[str, ...], ttl: int | None) -> None:
+        if self._store.snapshot().get("paused"):
+            return
         result = self._routes.register_discovered_ips(qname, ips, ttl)
         if result is None:
             return
         self._sync_site_assist_now()
         self._emit_state_changed(self._state_payload())
 
-    def _sync_apps_now(self, *, reconnect: bool = False) -> None:
-        snap = self._routes.last_snapshot()
-        self._packet_engine.sync_apps(self._store.snapshot()["apps"], snap, reconnect=reconnect)
+    def _sync_apps_now(self, *, reconnect: bool = False, refresh_snapshot: bool = False) -> dict[str, int]:
+        state = self._store.snapshot()
+        paused = bool(state.get("paused", False))
+        snap = self._routes.refresh_snapshot() if refresh_snapshot else self._routes.last_snapshot()
+        return self._packet_engine.sync_apps(state["apps"], snap, reconnect=reconnect, paused=paused)
+
+    def _on_network_changed(self, _snap: Any = None) -> None:
+        if self._shut_down:
+            return
+        self._store.append_log("action", "Обнаружено изменение сетевого подключения; пересинхронизация")
+        self.sync_all(force_resolve=False)
+        self._emit_state_changed(self._state_payload(refresh_network=False))
 
     def sync_all(self, *, force_resolve: bool = True) -> None:
         self._sync_sites_now(force_resolve=force_resolve)
-        self._sync_apps_now(reconnect=False)
+        self._sync_apps_now(reconnect=False, refresh_snapshot=False)
 
     def get_state(self) -> dict[str, Any]:
         return self._handle(lambda: {"state": self._state_payload(refresh_network=True)})
@@ -180,7 +236,8 @@ class Bridge:
     def list_external_routes(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             snap = self._routes.refresh_snapshot()
-            return {"routes": find_external_host_routes(snap, self._routes.owned_ips())}
+            owned_all = self._routes.owned_ips() | self._packet_engine.owned_app_ips()
+            return {"routes": find_external_host_routes(snap, owned_all)}
 
         return self._handle(action)
 
@@ -206,7 +263,7 @@ class Bridge:
         include_subdomains: bool = True,
     ) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            _, added = self._store.add_sites([domain], route, include_subdomains=bool(include_subdomains))
+            _, added = self._store.add_sites([domain], route, include_subdomains=include_subdomains)
             if not added:
                 raise ValueError("Этот сайт уже есть в списке")
             self._sync_sites_now(force_resolve=False)
@@ -216,7 +273,7 @@ class Bridge:
 
     def set_site_subdomains(self, domain: str, enabled: bool) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            self._store.set_site_subdomains(domain, bool(enabled))
+            self._store.set_site_subdomains(domain, enabled)
             self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload()}
 
@@ -344,6 +401,8 @@ class Bridge:
 
     def reconnect_apps(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
+            if self._store.snapshot().get("paused"):
+                return {"state": self._state_payload(), "message": "Правила на паузе — переподключение пропущено"}
             self._sync_apps_now(reconnect=True)
             return {"state": self._state_payload(), "message": "Соединения приложений переподключены"}
 
@@ -378,7 +437,7 @@ class Bridge:
 
     def set_dns_settings(self, enabled: bool, interval_minutes: int) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            self._store.set_dns_settings(enabled, int(interval_minutes))
+            self._store.set_dns_settings(enabled, interval_minutes)
             if self._dns_worker is not None:
                 self._dns_worker.notify_settings_changed()
             return {"state": self._state_payload()}
@@ -387,7 +446,7 @@ class Bridge:
 
     def set_quic_fallback(self, enabled: bool) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            self._store.set_quic_fallback(bool(enabled))
+            self._store.set_quic_fallback(enabled)
             self._sync_site_assist_now()
             return {"state": self._state_payload()}
 
@@ -395,6 +454,9 @@ class Bridge:
 
     def refresh_dns_now(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
+            if self._store.snapshot().get("paused"):
+                msg = "Правила на паузе — обновление DNS пропущено"
+                return {"state": self._state_payload(), "message": msg}
             summary = self._sync_sites_now(force_resolve=True)
             resolved = summary["resolved"]
             added = summary["added"]
@@ -415,6 +477,61 @@ class Bridge:
 
         return self._handle(action, notify=True)
 
+    def set_paused(self, enabled: bool) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            if not isinstance(enabled, bool):
+                raise ValueError("paused: ожидается true или false")
+            was_paused = bool(self._store.snapshot().get("paused", False))
+            self._store.set_paused(enabled)
+            if enabled:
+                site_res = self._sync_sites_now(force_resolve=False)
+                app_res = self._sync_apps_now(reconnect=False, refresh_snapshot=False)
+                remaining = int(site_res.get("remaining", 0)) + int(app_res.get("remaining", 0))
+                if remaining > 0:
+                    warn_msg = (
+                        f"Пауза применена частично: осталось {remaining} прямых маршрутов. "
+                        "Проверьте права администратора и повторите попытку."
+                    )
+                    self._pause_warning = warn_msg
+                    self._store.append_log("warn", warn_msg)
+                    return {
+                        "state": self._state_payload(refresh_network=False),
+                        "paused": True,
+                        "partial": True,
+                        "remaining_routes": remaining,
+                        "message": warn_msg,
+                    }
+                self._pause_warning = None
+                if not was_paused:
+                    self._store.append_log("action", "Все правила поставлены на паузу")
+                return {
+                    "state": self._state_payload(refresh_network=False),
+                    "paused": True,
+                    "partial": False,
+                    "remaining_routes": 0,
+                    "message": "Все правила на паузе",
+                }
+
+            self._pause_warning = None
+            self._sync_sites_now(force_resolve=False)
+            self._sync_apps_now(reconnect=False, refresh_snapshot=False)
+            if was_paused:
+                self._store.append_log("action", "Правила возобновлены")
+            return {
+                "state": self._state_payload(refresh_network=False),
+                "paused": False,
+                "partial": False,
+                "remaining_routes": 0,
+                "message": "Правила возобновлены",
+            }
+
+        return self._handle(action, notify=True)
+
+    def toggle_pause(self) -> dict[str, Any]:
+        paused_now = bool(self._store.snapshot().get("paused", False))
+        # If paused with partial cleanup warning, let user either resume or retry; toggle flips state.
+        return self.set_paused(not paused_now)
+
     def set_close_action(self, action_name: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_close_action(action_name)
@@ -424,8 +541,11 @@ class Bridge:
 
     def set_autostart(self, enabled: bool) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            self._autostart_setter(bool(enabled))
-            self._store.set_autostart(bool(enabled))
+            if not isinstance(enabled, bool):
+                raise ValueError("enabled: ожидается true или false")
+            self._autostart_setter(enabled)
+            self._store.set_autostart(enabled)
+            self._remember_autostart_state(enabled)
             label = "включён" if enabled else "отключён"
             self._store.append_log("action", f"Автозапуск с Windows {label}")
             return {"state": self._state_payload()}
@@ -503,6 +623,8 @@ class Bridge:
             if self._shut_down:
                 return
             self._shut_down = True
+        if self._net_monitor is not None:
+            self._net_monitor.stop()
         if self._dns_worker is not None:
             self._dns_worker.stop()
         self._packet_engine.stop()

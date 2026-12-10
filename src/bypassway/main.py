@@ -18,7 +18,7 @@ import webview
 from bypassway.bridge import Bridge
 from bypassway.config import ConfigStore
 from bypassway.packet_engine import PacketEngine
-from bypassway.routes import DnsRefreshWorker, RouteManager
+from bypassway.routes import DnsRefreshWorker, NetworkMonitor, RouteManager
 from bypassway.system import SingleInstanceGuard, is_admin, relaunch_as_admin
 from bypassway.tray import TrayController
 
@@ -158,11 +158,13 @@ def run(
     routes = RouteManager(store)
     packet_engine = PacketEngine(store)
     dns_worker = DnsRefreshWorker(store, routes)
+    net_monitor = NetworkMonitor(routes.refresh_snapshot)
     bridge = Bridge(
         store,
         routes=routes,
         dns_worker=dns_worker,
         packet_engine=packet_engine,
+        net_monitor=net_monitor,
         titlebar_mode=mode,
     )
 
@@ -190,6 +192,19 @@ def run(
     force_quit = False
     shutting_down = False
     quit_lock = threading.Lock()
+    eval_lock = threading.Lock()
+    pending_script: list[str | None] = [None]
+    eval_running = [False]
+
+    def _drain_eval_queue() -> None:
+        while True:
+            with eval_lock:
+                script = pending_script[0]
+                pending_script[0] = None
+                if script is None or shutting_down:
+                    eval_running[0] = False
+                    return
+            _safe_eval(main_window, script)
 
     def refresh_main_async(state: dict[str, Any] | None = None) -> None:
         if shutting_down:
@@ -201,8 +216,14 @@ def run(
             if state is not None
             else "window.syncFromBackend && window.syncFromBackend()"
         )
+        with eval_lock:
+            pending_script[0] = script
+            if eval_running[0]:
+                return
+            eval_running[0] = True
         threading.Thread(
-            target=lambda: _safe_eval(main_window, script),
+            target=_drain_eval_queue,
+            name="BypassWayUiPush",
             daemon=True,
         ).start()
 
@@ -320,6 +341,7 @@ def run(
         tray = TrayController(
             main_window,
             icon,
+            on_toggle_pause=lambda: bridge.toggle_pause(),
             on_refresh_dns=lambda: bridge.refresh_dns_now(),
             on_quit=lambda: quit_app(from_ui_thread=True),
             on_restored=lambda: refresh_main_async(),
@@ -405,19 +427,22 @@ def run(
 
     def startup(win: webview.Window) -> None:
         win.events.shown.wait(10)
+        if shutting_down:
+            return
         _apply_window_chrome(win, store.snapshot()["theme"], mode)
         if tray is not None:
             tray.setup()
         if guard is not None and tray is not None:
             guard.listen_for_activate(tray.show_main)
-        if sync_on_start:
+        if sync_on_start and not shutting_down:
             threading.Thread(
                 target=initial_sync,
                 name="BypassWayInitialSync",
                 daemon=True,
             ).start()
             dns_worker.start()
-        if on_ready is not None:
+            net_monitor.start()
+        if on_ready is not None and not shutting_down:
             on_ready(win)
 
     start_kwargs: dict[str, object] = {

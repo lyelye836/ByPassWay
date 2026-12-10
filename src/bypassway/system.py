@@ -5,6 +5,7 @@ from ctypes import wintypes
 import getpass
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -205,9 +206,14 @@ def build_autostart_task_xml(
     return '<?xml version="1.0" encoding="UTF-16"?>\n' + xml_body
 
 
+def _system32_exe(name: str) -> str:
+    sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return str(Path(sys_root) / "System32" / name)
+
+
 def _run_schtasks(args: list[str], *, timeout: int = 10) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["schtasks.exe", *args],
+        [_system32_exe("schtasks.exe"), *args],
         capture_output=True,
         text=True,
         encoding="oem",
@@ -222,25 +228,73 @@ def is_autostart_enabled(task_name: str = TASK_NAME) -> bool:
     return result.returncode == 0
 
 
-def set_autostart(enabled: bool, task_name: str = TASK_NAME) -> None:
+def _autostart_staging_dir() -> Path:
+    program_data = os.environ.get("ProgramData") or os.environ.get("ALLUSERSPROFILE")
+    if not program_data:
+        raise OSError("Не найден системный каталог ProgramData для задания автозапуска")
+    return Path(program_data)
+
+
+def _secure_staging_dir(path: Path) -> None:
+    """Restrict the task-XML staging directory to SYSTEM and Administrators.
+
+    The elevated process must not leave a file in a user-writable directory:
+    another process of the same user could replace it before schtasks reads it.
+    """
+    try:
+        result = subprocess.run(
+            [
+                _system32_exe("icacls.exe"),
+                str(path),
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)F",
+                "/grant:r",
+                "*S-1-5-32-544:(OI)(CI)F",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="oem",
+            errors="replace",
+            creationflags=_CREATE_NO_WINDOW,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"Не удалось защитить каталог автозапуска: {exc}") from exc
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "").strip()
+        raise OSError(f"Не удалось защитить каталог автозапуска: {err or result.returncode}")
+
+
+def set_autostart(
+    enabled: bool,
+    task_name: str = TASK_NAME,
+    *,
+    staging_dir: Path | None = None,
+) -> None:
+    if enabled and not is_admin():
+        raise PermissionError("Для настройки автозапуска требуются права администратора")
     if enabled:
         command, arguments, workdir = build_launch_command(
             extra_args=["--minimized"],
             prefer_windowless=True,
         )
         xml_text = build_autostart_task_xml(command, arguments, workdir)
-        from bypassway.config import default_data_dir
-
-        data_dir = default_data_dir()
-        data_dir.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix="bypassway-task-", suffix=".xml", dir=str(data_dir))
-        tmp_path = Path(tmp_name)
+        staging_parent = staging_dir if staging_dir is not None else _autostart_staging_dir()
+        staging_parent.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(tempfile.mkdtemp(prefix="BypassWay-task-", dir=str(staging_parent)))
+        tmp_path: Path | None = None
         try:
+            _secure_staging_dir(run_dir)
+            fd, tmp_name = tempfile.mkstemp(prefix="bypassway-task-", suffix=".xml", dir=str(run_dir))
+            tmp_path = Path(tmp_name)
             with os.fdopen(fd, "w", encoding="utf-16") as handle:
                 handle.write(xml_text)
             result = _run_schtasks(["/Create", "/TN", task_name, "/XML", str(tmp_path), "/F"], timeout=15)
         finally:
-            tmp_path.unlink(missing_ok=True)
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            shutil.rmtree(run_dir, ignore_errors=True)
 
         if result.returncode != 0:
             err = (result.stderr or result.stdout or "").strip()

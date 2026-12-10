@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from html.parser import HTMLParser
+import http.client
 import ipaddress
 import re
+import ssl
 from typing import Callable, Iterable
-import ipaddress
 import socket
 import urllib.error
 import urllib.parse
-import urllib.request
 
 from bypassway.config import COMPANION_DOMAINS, normalize_domain
 from bypassway.network import DnsQueryResult, query_dns_a
@@ -160,81 +160,149 @@ def extract_hosts_from_csp(csp: str) -> list[str]:
 _MAX_HTTP_REDIRECTS = 5
 
 
-def _validate_public_http_url(url: str) -> None:
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        raise urllib.error.URLError("Недопустимая схема или хост URL")
-    host = parsed.hostname.strip().rstrip(".")
+def _resolve_public_addresses(host: str) -> list[str]:
+    """Resolve a host once and return only globally routable addresses."""
+    text = host.strip().rstrip(".")
+    if not text:
+        raise urllib.error.URLError("Пустой хост URL")
     try:
-        ip = ipaddress.ip_address(host)
-        if not ip.is_global:
-            raise urllib.error.URLError(f"Непубличный адрес: {host}")
-        return
+        ip = ipaddress.ip_address(text)
     except ValueError:
         pass
+    else:
+        if not ip.is_global:
+            raise urllib.error.URLError(f"Непубличный адрес: {text}")
+        return [str(ip)]
+
     try:
-        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        ascii_host = text.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise urllib.error.URLError(f"Некорректное имя хоста: {text}") from exc
+    try:
+        infos = socket.getaddrinfo(ascii_host, None, proto=socket.IPPROTO_TCP)
     except OSError as exc:
-        raise urllib.error.URLError(f"Не удалось разрешить хост {host}: {exc}") from exc
+        raise urllib.error.URLError(f"Не удалось разрешить хост {text}: {exc}") from exc
     if not infos:
-        raise urllib.error.URLError(f"Не найдены адреса для {host}")
+        raise urllib.error.URLError(f"Не найдены адреса для {text}")
+
+    result: list[str] = []
     for info in infos:
         addr_str = info[4][0].split("%", 1)[0]
         try:
-            if not ipaddress.ip_address(addr_str).is_global:
-                raise urllib.error.URLError(f"Непубличный адрес для {host}: {addr_str}")
+            ip = ipaddress.ip_address(addr_str)
         except ValueError as exc:
-            raise urllib.error.URLError(f"Некорректный адрес для {host}") from exc
+            raise urllib.error.URLError(f"Некорректный адрес для {text}") from exc
+        if not ip.is_global:
+            raise urllib.error.URLError(f"Непубличный адрес для {text}: {addr_str}")
+        result.append(str(ip))
+    return result
 
 
-class _RecordingRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def __init__(self, chain: list[str]) -> None:
-        super().__init__()
-        self._chain = chain
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """HTTP connection that dials a pre-validated IP but keeps the original Host header."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
-        if len(self._chain) > _MAX_HTTP_REDIRECTS:
-            raise urllib.error.URLError("Превышен лимит переадресаций")
-        _validate_public_http_url(newurl)
-        self._chain.append(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    def __init__(self, host: str, port: int | None = None, *, pinned_ip: str, **kwargs) -> None:
+        super().__init__(host, port, **kwargs)
+        self._pinned_ip = pinned_ip
+
+    def connect(self) -> None:
+        self.sock = self._create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection to a pinned IP with SNI/certificate checks for the original host."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int | None = None,
+        *,
+        pinned_ip: str,
+        server_hostname: str,
+        **kwargs,
+    ) -> None:
+        super().__init__(host, port, **kwargs)
+        self._pinned_ip = pinned_ip
+        self._server_hostname = server_hostname
+
+    def connect(self) -> None:
+        self.sock = self._create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self._server_hostname)
+
+
+def _fetch_once(url: str, *, timeout: float) -> tuple[int, dict[str, str], str]:
+    parsed = urllib.parse.urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        raise urllib.error.URLError("Недопустимая схема или хост URL")
+
+    try:
+        ascii_host = parsed.hostname.encode("idna").decode("ascii").rstrip(".")
+    except UnicodeError as exc:
+        raise urllib.error.URLError("Некорректное имя хоста URL") from exc
+    addresses = _resolve_public_addresses(ascii_host)
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    default_port = 443 if scheme == "https" else 80
+    host_header = ascii_host if port == default_port else f"{ascii_host}:{port}"
+    headers = {
+        "Host": host_header,
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BypassWay/0.1",
+        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+        "Connection": "close",
+    }
+
+    last_error: BaseException | None = None
+    for ip in addresses:
+        conn: http.client.HTTPConnection | None = None
+        try:
+            if scheme == "https":
+                conn = _PinnedHTTPSConnection(
+                    ascii_host,
+                    port,
+                    pinned_ip=ip,
+                    server_hostname=ascii_host,
+                    timeout=timeout,
+                    context=ssl.create_default_context(),
+                )
+            else:
+                conn = _PinnedHTTPConnection(ascii_host, port, pinned_ip=ip, timeout=timeout)
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read(_MAX_HTML_BYTES).decode("utf-8", errors="ignore")
+            result_headers = {key.lower(): value for key, value in resp.getheaders()}
+            return resp.status, result_headers, body
+        except (OSError, http.client.HTTPException) as exc:
+            last_error = exc
+        finally:
+            if conn is not None:
+                conn.close()
+
+    raise urllib.error.URLError(str(last_error) if last_error is not None else "Не удалось подключиться")
 
 
 def default_http_probe(domain: str, *, timeout: float = 3.0) -> HttpProbeResult:
-    try:
-        _validate_public_http_url(f"https://{domain}/")
-    except urllib.error.URLError as exc:
-        return HttpProbeResult((), "", "", error=str(exc.reason or exc))
-
     last_error: str | None = None
     for scheme in ("https", "http"):
-        start_url = f"{scheme}://{domain}/"
-        chain = [start_url]
-        opener = urllib.request.build_opener(_RecordingRedirectHandler(chain))
-        req = urllib.request.Request(
-            start_url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BypassWay/0.1",
-                "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-            },
-        )
+        url = f"{scheme}://{domain}/"
+        chain = [url]
         try:
-            with opener.open(req, timeout=timeout) as resp:
-                chain.append(resp.geturl())
-                csp = str(resp.headers.get("Content-Security-Policy") or "")
-                body = resp.read(_MAX_HTML_BYTES).decode("utf-8", errors="ignore")
+            for _ in range(_MAX_HTTP_REDIRECTS + 1):
+                status, headers, body = _fetch_once(url, timeout=timeout)
+                csp = str(headers.get("content-security-policy") or "")
+                location = headers.get("location")
+                if status in {301, 302, 303, 307, 308} and location:
+                    url = urllib.parse.urljoin(url, location)
+                    chain.append(url)
+                    continue
+                if location:
+                    # Preserve the old behaviour: an error page's Location is a candidate hint.
+                    chain.append(urllib.parse.urljoin(url, location))
                 return HttpProbeResult(tuple(chain), csp, body)
-        except urllib.error.HTTPError as exc:
-            csp = str(exc.headers.get("Content-Security-Policy") or "") if exc.headers else ""
-            loc = str(exc.headers.get("Location") or "") if exc.headers else ""
-            if loc:
-                chain.append(urllib.parse.urljoin(start_url, loc))
-            try:
-                body = exc.read(_MAX_HTML_BYTES).decode("utf-8", errors="ignore")
-            except OSError:
-                body = ""
-            return HttpProbeResult(tuple(chain), csp, body)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return HttpProbeResult(tuple(chain), "", "", error="Превышен лимит переадресаций")
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
             last_error = str(exc)
 
     return HttpProbeResult((), "", "", error=last_error)

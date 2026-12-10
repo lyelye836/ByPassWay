@@ -80,15 +80,26 @@ def test_single_instance_guard_second_instance_signals_first() -> None:
         first.release()
 
 
-def test_set_autostart_handles_schtasks_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(system, "is_admin", lambda: False)
-    monkeypatch.setattr(
-        system.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="ERROR: Access is denied."),
-    )
+def test_set_autostart_handles_schtasks_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(system, "_autostart_staging_dir", lambda: tmp_path / "staging")
+    monkeypatch.setattr(system, "_secure_staging_dir", lambda path: None)
+    runs: list[tuple] = []
+
+    def deny(*args, **kwargs):
+        runs.append(args)
+        return SimpleNamespace(returncode=1, stdout="", stderr="ERROR: Access is denied.")
+
+    monkeypatch.setattr(system.subprocess, "run", deny)
+    monkeypatch.setattr(system, "is_admin", lambda: True)
     with pytest.raises(PermissionError):
         system.set_autostart(True)
+    assert runs  # schtasks was attempted
+
+    runs.clear()
+    monkeypatch.setattr(system, "is_admin", lambda: False)
+    with pytest.raises(PermissionError):
+        system.set_autostart(True)
+    assert runs == []  # admin pre-check fires before staging/schtasks
 
     # Disabling when task does not exist should succeed idempotently.
     monkeypatch.setattr(
@@ -131,8 +142,34 @@ def test_single_instance_guard_fails_closed_on_access_denied(monkeypatch: pytest
     assert guard.acquire() is False
 
 
-def test_set_autostart_creates_xml_in_private_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+def test_secure_staging_dir_uses_sid_acls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append(list(args))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(system.subprocess, "run", fake_run)
+    system._secure_staging_dir(tmp_path)
+
+    assert calls
+    assert "*S-1-5-18:(OI)(CI)F" in calls[0]
+    assert "*S-1-5-32-544:(OI)(CI)F" in calls[0]
+
+    monkeypatch.setattr(
+        system.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout="", stderr="denied"),
+    )
+    with pytest.raises(OSError):
+        system._secure_staging_dir(tmp_path)
+
+
+def test_set_autostart_creates_xml_in_secure_staging_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    staging = tmp_path / "ProgramData" / "BypassWay" / "autostart"
+    monkeypatch.setattr(system, "_autostart_staging_dir", lambda: staging)
+    monkeypatch.setattr(system, "_secure_staging_dir", lambda path: None)
+    monkeypatch.setattr(system, "is_admin", lambda: True)
     used_dirs: list[str | None] = []
     orig_mkstemp = system.tempfile.mkstemp
 
@@ -147,4 +184,30 @@ def test_set_autostart_creates_xml_in_private_data_dir(tmp_path: Path, monkeypat
         lambda *a, **kw: SimpleNamespace(returncode=0, stdout="", stderr=""),
     )
     system.set_autostart(True)
-    assert used_dirs == [str(tmp_path / "BypassWay")]
+    assert len(used_dirs) == 1
+    assert used_dirs[0] is not None
+    assert Path(used_dirs[0]).parent == staging
+
+
+def test_autostart_uses_absolute_system32_paths_and_di_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append(list(args))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(system.subprocess, "run", fake_run)
+    monkeypatch.setattr(system, "is_admin", lambda: True)
+    staging = tmp_path / "di_staging"
+
+    system.set_autostart(True, staging_dir=staging)
+
+    assert len(calls) == 2
+    icacls_exe = Path(calls[0][0])
+    schtasks_exe = Path(calls[1][0])
+    assert icacls_exe.is_absolute()
+    assert icacls_exe.name.lower() == "icacls.exe"
+    assert icacls_exe.parent.name.lower() == "system32"
+    assert schtasks_exe.is_absolute()
+    assert schtasks_exe.name.lower() == "schtasks.exe"
+    assert schtasks_exe.parent.name.lower() == "system32"

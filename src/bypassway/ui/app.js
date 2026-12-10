@@ -9,6 +9,8 @@ const ICONS = {
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
   diag: '<path d="M2 8h3l2-4.5 2.5 9L11.5 8H14"/>',
+  pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
+  play: '<path d="M5 3.5l7.5 4.5L5 12.5z"/>',
   winMin: '<path d="M3 8h10"/>',
   winMax: '<rect x="3" y="3" width="10" height="10" rx="1"/>',
   winRestore: '<rect x="3" y="5" width="8" height="8" rx="1"/><path d="M5.5 5V3.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H11"/>',
@@ -27,12 +29,15 @@ const LOG_COLOR = { action: "var(--ok)", warn: "var(--warn)", error: "var(--err)
 
 const ui = {
   tab: "sites",
+  _lastTab: null,
   query: "",
   logTab: "action",
   diagDomain: "",
   state: {
-    version: "0.1.0",
+    version: "0.1.3",
     theme: "light",
+    paused: false,
+    pause_warning: null,
     sites: [],
     apps: [],
     dns: { enabled: true, interval_minutes: 5 },
@@ -104,20 +109,35 @@ function applyState(next) {
   renderTitlebar();
 }
 
+const prefersReducedMotion = () =>
+  typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 function toast(message) {
   document.querySelectorAll(".toast").forEach((el) => el.remove());
   const el = document.createElement("div");
   el.className = "toast";
+  el.setAttribute("role", "status");
+  el.setAttribute("aria-live", "polite");
+  el.setAttribute("aria-atomic", "true");
   el.textContent = message;
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 2200);
+  setTimeout(() => {
+    if (!el.isConnected) return;
+    if (prefersReducedMotion()) {
+      el.remove();
+      return;
+    }
+    el.classList.add("out");
+    setTimeout(() => el.remove(), 170);
+  }, 2200);
 }
 
-const sw = (on, attrs) =>
-  `<button class="sw ${on ? "on" : ""}" type="button" role="switch" aria-checked="${Boolean(on)}" ${attrs}></button>`;
+const sw = (on, attrs, label = "") =>
+  `<button class="sw ${on ? "on" : ""}" type="button" role="switch" aria-checked="${Boolean(on)}"` +
+  `${label ? ` aria-label="${esc(label)}"` : ""} ${attrs}></button>`;
 
 const routeBtn = (route, attrs) =>
-  `<button class="route ${esc(route)}" type="button" ${attrs} title="Сменить маршрут">${ROUTE_LABEL[route] || route}</button>`;
+  `<button class="route ${esc(route)}" type="button" ${attrs} title="Сменить маршрут">${esc(ROUTE_LABEL[route] || route)}</button>`;
 
 function renderSidebar() {
   $("#logo").innerHTML = LOGO_SVG;
@@ -134,9 +154,36 @@ function renderSidebar() {
     )
     .join("");
 
+  const pauseBtn = $("#pauseBtn");
+  if (pauseBtn) {
+    const paused = Boolean(ui.state.paused);
+    pauseBtn.classList.toggle("is-paused", paused);
+    pauseBtn.innerHTML = ic(paused ? "play" : "pause") + `<span class="lb">${paused ? "Возобновить" : "Пауза"}</span>`;
+    const label = paused ? "Возобновить правила" : "Пауза для всех сайтов и приложений";
+    pauseBtn.title = label;
+    pauseBtn.setAttribute("aria-label", label);
+  }
+
   const dark = ui.state.theme === "dark";
   $("#theme").innerHTML = ic(dark ? "sun" : "moon") + `<span class="lb">${dark ? "Светлая тема" : "Тёмная тема"}</span>`;
+  $("#theme").setAttribute("aria-label", dark ? "Светлая тема" : "Тёмная тема");
   $("#quit").innerHTML = ic("exit") + '<span class="lb">Выйти</span>';
+  $("#quit").setAttribute("aria-label", "Выйти из BypassWay");
+}
+
+function pauseBannerMarkup() {
+  if (!ui.state.paused) return "";
+  const warn = ui.state.pause_warning;
+  const text = warn || "Все правила на паузе — трафик идёт по системным маршрутам (VPN).";
+  const retryBtn = warn
+    ? '<button class="btn sm" type="button" data-act="retryPause">Повторить очистку</button>'
+    : "";
+  return (
+    `<div class="pause-banner ${warn ? "warn" : ""}" role="status">` +
+    `<div class="pause-banner-info"><span class="dot"></span><span>${esc(text)}</span></div>` +
+    `<div class="pause-banner-acts">${retryBtn}` +
+    `<button class="btn pri sm" type="button" data-act="resumeRules">Возобновить</button></div></div>`
+  );
 }
 
 function sitesListMarkup() {
@@ -148,7 +195,10 @@ function sitesListMarkup() {
   return rows
     .map((s) => {
       const st = s.status || {};
-      const statusClass = st.state === "active" || st.state === "warn" || st.state === "error" ? `st-${st.state}` : "";
+      const statusClass =
+        st.state === "active" || st.state === "warn" || st.state === "error" || st.state === "paused"
+          ? `st-${st.state}`
+          : "";
       const ipsTitle = Array.isArray(st.ips) && st.ips.length ? st.ips.join(", ") : "";
       const linked = Array.isArray(s.linked_domains) ? s.linked_domains : [];
       const pills =
@@ -159,7 +209,7 @@ function sitesListMarkup() {
         `<div class="row ${s.enabled ? "" : "off"}">` +
         `<div class="nm"><b>${esc(s.domain)}${pills}</b>${sub}</div>` +
         routeBtn(s.route, `data-site-route="${esc(s.domain)}"`) +
-        sw(s.enabled, `data-site-toggle="${esc(s.domain)}"`) +
+        sw(s.enabled, `data-site-toggle="${esc(s.domain)}"`, `${s.enabled ? "Отключить" : "Включить"} ${s.domain}`) +
         `<button class="ib diag" type="button" data-site-diag="${esc(s.domain)}" title="Диагностика и связанные домены">${ic("diag")}</button>` +
         `<button class="ib" type="button" data-site-del="${esc(s.domain)}" title="Удалить">${ic("trash")}</button>` +
         "</div>"
@@ -180,7 +230,10 @@ function appsListMarkup() {
     .map((a) => {
       const key = esc(a.path || a.executable);
       const st = a.status || {};
-      const statusClass = st.state === "active" || st.state === "warn" || st.state === "error" ? `st-${st.state}` : "";
+      const statusClass =
+        st.state === "active" || st.state === "warn" || st.state === "error" || st.state === "paused"
+          ? `st-${st.state}`
+          : "";
       const pktText = st.state === "active" && st.packets > 0 ? ` · ${st.packets} пак.` : "";
       const subText = st.text ? `${a.executable} · ${st.text}${pktText}` : a.executable;
       return (
@@ -188,7 +241,7 @@ function appsListMarkup() {
         `<div class="ico">${ic("app")}</div>` +
         `<div class="nm"><b>${esc(a.name)}</b><small class="${statusClass}" title="${esc(a.path)}">${esc(subText)}</small></div>` +
         routeBtn(a.route, `data-app-route="${key}"`) +
-        sw(a.enabled, `data-app-toggle="${key}"`) +
+        sw(a.enabled, `data-app-toggle="${key}"`, `${a.enabled ? "Отключить" : "Включить"} ${a.name}`) +
         `<button class="ib" type="button" data-app-del="${key}" title="Удалить">${ic("trash")}</button>` +
         "</div>"
       );
@@ -242,11 +295,11 @@ function renderSettingsView() {
   return (
     `<div class="head"><h1>Параметры</h1></div>` +
     `<div class="sec"><h2>Автообновление DNS и QUIC</h2>` +
-    `<div class="kv"><span>Включить автообновление DNS</span>${sw(s.dns.enabled, 'data-opt="dns"')}</div>` +
+    `<div class="kv"><span>Включить автообновление DNS</span>${sw(s.dns.enabled, 'data-opt="dns"', "Автообновление DNS")}</div>` +
     `<div class="kv"><span>Интервал (верхний предел, с учётом TTL)</span><select id="dnsInterval">${[1, 5, 10, 15, 30]
       .map((m) => `<option value="${m}" ${m === s.dns.interval_minutes ? "selected" : ""}>${m} мин</option>`)
       .join("")}</select></div>` +
-    `<div class="kv"><span>Отключать QUIC (HTTP/3) для прямых сайтов</span>${sw(s.quic_fallback !== false, 'data-opt="quic"')}</div>` +
+    `<div class="kv"><span>Отключать QUIC (HTTP/3) для прямых сайтов</span>${sw(s.quic_fallback !== false, 'data-opt="quic"', "Отключать QUIC для прямых сайтов")}</div>` +
     `<div class="kv"><span></span><button class="btn" type="button" data-act="dnsNow">Обновить сейчас</button></div></div>` +
     `<div class="sec"><div class="sec-head"><h2>Сетевое подключение</h2><button class="btn sm" type="button" data-act="refreshNet">Обновить</button></div>` +
     [
@@ -266,7 +319,7 @@ function renderSettingsView() {
     `<div class="kv"><span>При закрытии окна</span><span class="seg">${closeModes
       .map(([k, t]) => `<button type="button" class="${s.close_action === k ? "on" : ""}" data-close="${k}">${t}</button>`)
       .join("")}</span></div>` +
-    `<div class="kv"><span>Запускать вместе с Windows</span>${sw(s.autostart, 'data-opt="autostart"')}</div></div>` +
+    `<div class="kv"><span>Запускать вместе с Windows</span>${sw(s.autostart, 'data-opt="autostart"', "Запускать вместе с Windows")}</div></div>` +
     `<div class="sec"><h2>Журнал</h2>` +
     `<div class="tabs"><span class="seg">${logTabs
       .map(([k, t]) => `<button type="button" class="${ui.logTab === k ? "on" : ""}" data-log="${k}">${t}</button>`)
@@ -288,7 +341,7 @@ function renderSettingsView() {
     `<div class="sec"><details><summary>О программе</summary>` +
     [
       ["Программа", "BypassWay"],
-      ["Версия", s.version || "0.1.0"],
+      ["Версия", s.version || "0.1.3"],
       ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]
@@ -298,32 +351,62 @@ function renderSettingsView() {
   );
 }
 
-function render() {
+function render({ animate = false } = {}) {
   renderSidebar();
   const main = $("#main");
-  if (ui.tab === "sites") main.innerHTML = renderSitesView();
-  else if (ui.tab === "apps") main.innerHTML = renderAppsView();
-  else main.innerHTML = renderSettingsView();
+  const tabChanged = ui._lastTab !== null && ui._lastTab !== ui.tab;
+  ui._lastTab = ui.tab;
+  const shouldAnimate = animate || tabChanged;
+  const viewHtml =
+    ui.tab === "sites" ? renderSitesView() : ui.tab === "apps" ? renderAppsView() : renderSettingsView();
+  main.innerHTML = `<div class="view-wrap${shouldAnimate ? " view-enter" : ""}">${pauseBannerMarkup()}${viewHtml}</div>`;
 }
+
+let _modalCloseTimer = null;
 
 function openModal(title, subtitle, body, actions, { wide = false } = {}) {
   const dlg = $("#modal");
+  if (_modalCloseTimer) {
+    clearTimeout(_modalCloseTimer);
+    _modalCloseTimer = null;
+  }
+  dlg.classList.remove("closing");
   dlg.classList.toggle("wide", Boolean(wide));
   dlg.innerHTML =
-    `<h3>${esc(title)}</h3>` +
+    `<h3 id="modalTitle">${esc(title)}</h3>` +
     (subtitle ? `<p class="s">${esc(subtitle)}</p>` : "") +
     `<div class="body">${body}</div>` +
     `<div class="acts">${actions}</div>`;
+  dlg.setAttribute("aria-labelledby", "modalTitle");
   if (!dlg.open) dlg.showModal();
   const field = dlg.querySelector(".field");
   if (field) field.focus();
 }
 
-function closeModal() {
+function closeModal({ immediate = false } = {}) {
   const dlg = $("#modal");
-  if (dlg.open) dlg.close();
-  dlg.classList.remove("wide");
-  dlg.innerHTML = "";
+  if (!dlg.open) {
+    dlg.classList.remove("wide", "closing");
+    dlg.removeAttribute("aria-labelledby");
+    dlg.innerHTML = "";
+    return;
+  }
+  if (immediate || prefersReducedMotion()) {
+    dlg.close();
+    dlg.classList.remove("wide", "closing");
+    dlg.removeAttribute("aria-labelledby");
+    dlg.innerHTML = "";
+    return;
+  }
+  if (dlg.classList.contains("closing")) return;
+  dlg.classList.add("closing");
+  _modalCloseTimer = setTimeout(() => {
+    _modalCloseTimer = null;
+    if (dlg.open) dlg.close();
+    dlg.classList.remove("wide", "closing");
+    dlg.removeAttribute("aria-labelledby");
+    dlg.innerHTML = "";
+  }, 150);
 }
 
 const routeSeg = () =>
@@ -392,19 +475,37 @@ const ACTIONS = {
   },
 
   async recSel() {
-    const list = [...document.querySelectorAll("#modal input:checked")].map((i) => i.value);
-    const res = await callApi("add_recommended_sites", list);
-    closeModal();
-    render();
-    toast(res.added ? `Добавлено сайтов: ${res.added}` : "Все выбранные уже добавлены");
+    const btn = $("[data-act=recSel]");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const list = [...document.querySelectorAll("#modal input:checked")].map((i) => i.value);
+      const res = await callApi("add_recommended_sites", list);
+      closeModal({ immediate: true });
+      render();
+      toast(res.added ? `Добавлено сайтов: ${res.added}` : "Все выбранные уже добавлены");
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
   },
 
   async recAll() {
-    const all = (ui.state.recommended || []).flatMap((g) => g.domains);
-    const res = await callApi("add_recommended_sites", all);
-    closeModal();
-    render();
-    toast(res.added ? `Добавлено сайтов: ${res.added}` : "Все сайты уже добавлены");
+    const btn = $("[data-act=recAll]");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const all = (ui.state.recommended || []).flatMap((g) => g.domains);
+      const res = await callApi("add_recommended_sites", all);
+      closeModal({ immediate: true });
+      render();
+      toast(res.added ? `Добавлено сайтов: ${res.added}` : "Все сайты уже добавлены");
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
   },
 
   addApp() {
@@ -431,13 +532,18 @@ const ACTIONS = {
 
   async doAddApp() {
     const err = $("#err");
+    const btn = $("[data-act=doAddApp]");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
     try {
       await callApi("add_app", $("#appPath").value, selectedRoute());
-      closeModal();
+      closeModal({ immediate: true });
       render();
       toast("Приложение добавлено");
     } catch (e) {
-      err.textContent = e.message;
+      if (err) err.textContent = e.message;
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
     }
   },
 
@@ -483,11 +589,20 @@ const ACTIONS = {
   },
 
   async doProcs() {
-    const paths = [...document.querySelectorAll("#pl input:checked")].map((i) => i.value);
-    const res = await callApi("add_apps_batch", paths);
-    closeModal();
-    render();
-    toast(res.added ? `Добавлено: ${res.added}` : "Нечего добавлять");
+    const btn = $("[data-act=doProcs]");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const paths = [...document.querySelectorAll("#pl input:checked")].map((i) => i.value);
+      const res = await callApi("add_apps_batch", paths);
+      closeModal({ immediate: true });
+      render();
+      toast(res.added ? `Добавлено: ${res.added}` : "Нечего добавлять");
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
   },
 
   async dnsNow() {
@@ -715,10 +830,49 @@ const ACTIONS = {
     }
   },
 
+  async togglePause() {
+    const btn = $("#pauseBtn");
+    if (btn && btn.disabled) return;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await callApi("toggle_pause");
+      render();
+      toast(res.message || (ui.state.paused ? "Все правила на паузе" : "Правила возобновлены"));
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      if (btn && btn.isConnected) btn.disabled = false;
+    }
+  },
+
+  async resumeRules() {
+    try {
+      const res = await callApi("set_paused", false);
+      render();
+      toast(res.message || "Правила возобновлены");
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  async retryPause() {
+    try {
+      const res = await callApi("set_paused", true);
+      render();
+      toast(res.message || "Повторная очистка выполнена");
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
   async clearLogs() {
-    await callApi("clear_logs", ui.logTab);
-    render();
-    toast("Журнал очищен");
+    try {
+      await callApi("clear_logs", ui.logTab);
+      render();
+      toast("Журнал очищен");
+    } catch (e) {
+      toast(e.message);
+    }
   },
 
   async exportLogs() {
@@ -731,9 +885,13 @@ const ACTIONS = {
   },
 
   async toggleTheme() {
-    const next = ui.state.theme === "dark" ? "light" : "dark";
-    await callApi("set_theme", next);
-    render();
+    try {
+      const next = ui.state.theme === "dark" ? "light" : "dark";
+      await callApi("set_theme", next);
+      render();
+    } catch (e) {
+      toast(e.message);
+    }
   },
 
   quit() {
@@ -784,6 +942,7 @@ document.addEventListener("click", async (e) => {
     await ACTIONS[d.act]();
     return;
   }
+  if (btn.id === "pauseBtn") return ACTIONS.togglePause();
   if (btn.id === "theme") return ACTIONS.toggleTheme();
   if (btn.id === "quit") return ACTIONS.quit();
   if (d.win) {
@@ -808,6 +967,11 @@ document.addEventListener("click", async (e) => {
     } else if (d.siteToggle !== undefined) {
       await callApi("toggle_site", d.siteToggle);
     } else if (d.siteDel !== undefined) {
+      const rowEl = btn.closest(".row");
+      if (rowEl && !prefersReducedMotion()) {
+        rowEl.classList.add("removing");
+        await new Promise((r) => setTimeout(r, 120));
+      }
       await callApi("remove_site", d.siteDel);
     } else if (d.siteDiag !== undefined) {
       await ACTIONS.diagnoseSite(d.siteDiag);
@@ -825,6 +989,11 @@ document.addEventListener("click", async (e) => {
     } else if (d.appToggle !== undefined) {
       await callApi("toggle_app", d.appToggle);
     } else if (d.appDel !== undefined) {
+      const rowEl = btn.closest(".row");
+      if (rowEl && !prefersReducedMotion()) {
+        rowEl.classList.add("removing");
+        await new Promise((r) => setTimeout(r, 120));
+      }
       await callApi("remove_app", d.appDel);
     } else if (d.opt === "dns") {
       await callApi("set_dns_settings", !ui.state.dns.enabled, ui.state.dns.interval_minutes);
@@ -920,23 +1089,44 @@ async function init() {
 }
 
 $("#modal").addEventListener("close", () => {
-  $("#modal").classList.remove("wide");
+  $("#modal").classList.remove("wide", "closing");
   $("#modal").innerHTML = "";
+  render();
 });
+
+function renderPreservingSearch() {
+  const active = document.activeElement;
+  if (active && active.id === "q" && (ui.tab === "sites" || ui.tab === "apps")) {
+    renderSidebar();
+    renderListOnly();
+    return;
+  }
+  render();
+}
 
 window.applyExternalState = (next) => {
   if (!next || typeof next !== "object") return;
   applyState(next);
-  if (!$("#modal").open) render();
+  if (!$("#modal").open) renderPreservingSearch();
 };
 
 window.syncFromBackend = async () => {
   if ($("#modal").open) return;
   try {
     await callApi("get_state");
-    render();
+    renderPreservingSearch();
   } catch (_) {}
 };
+
+let _resizeTimer = null;
+window.addEventListener("resize", () => {
+  document.documentElement.classList.add("resizing");
+  if (_resizeTimer) clearTimeout(_resizeTimer);
+  _resizeTimer = setTimeout(() => {
+    _resizeTimer = null;
+    document.documentElement.classList.remove("resizing");
+  }, 120);
+});
 
 window.onWindowCloseRequested = () => {
   openModal(

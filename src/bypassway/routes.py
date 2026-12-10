@@ -57,6 +57,7 @@ class RouteManager:
         self._lock = threading.RLock()
         self._sync_lock = threading.RLock()
         self._closed = False
+        self._paused = False
         self._pending_timers: set[threading.Timer] = set()
 
         # Domain -> resolved public IPv4 addresses from latest static bundle lookup.
@@ -98,10 +99,13 @@ class RouteManager:
     def routed_site_ips(self) -> set[str]:
         with self._lock:
             ips = set(self._owned_routes)
+            now = self._clock()
             for domain_ips in self._domain_ips.values():
                 ips.update(domain_ips)
             for disc in self._discovered_ips.values():
-                ips.update(disc.keys())
+                for ip, expires_at in disc.items():
+                    if expires_at > now:
+                        ips.add(ip)
             return ips
 
     @staticmethod
@@ -114,7 +118,11 @@ class RouteManager:
     def next_refresh_delay(self, max_interval_sec: int) -> float:
         with self._lock:
             now = self._clock()
+            if self._paused:
+                return float(max_interval_sec)
             if self._last_snapshot is not None and self._last_snapshot.gateway is None:
+                return _MIN_WORKER_SLEEP_SECONDS
+            if any(st.get("state") == "error" for st in self._site_statuses.values()):
                 return _MIN_WORKER_SLEEP_SECONDS
             if not self._domain_ttl_info:
                 return float(max_interval_sec)
@@ -125,7 +133,7 @@ class RouteManager:
             return max(_MIN_WORKER_SLEEP_SECONDS, soonest)
 
     def refresh_due_sites(self, sites: list[dict], *, max_interval_sec: int) -> dict[str, object]:
-        return self.sync_sites(sites, force_resolve=False, max_interval_sec=max_interval_sec, due_only=True)
+        return self.sync_sites(sites, force_resolve=False, max_interval_sec=max_interval_sec, due_only=True, paused=None)
 
     @staticmethod
     def _hostname_matches_site(hostname: str, site_domain: str, include_subdomains: bool, linked_domains: Iterable[str]) -> bool:
@@ -165,6 +173,7 @@ class RouteManager:
         ips: list[str],
         snap: NetworkSnapshot,
         existing_by_prefix: dict[str, list],
+        created_prefixes: set[str] | None = None,
     ) -> tuple[int, int, bool, str | None, set[str]]:
         ok_count = 0
         conflict_count = 0
@@ -179,12 +188,13 @@ class RouteManager:
                 r.interface_index == snap.interface_index and r.next_hop == snap.gateway
                 for r in matching
             )
-            if same_direct or ip in self._owned_routes:
+            if same_direct or (created_prefixes is not None and prefix in created_prefixes):
                 ok_count += 1
                 continue
             if matching:
                 conflict_count += 1
                 continue
+            previous_owner = self._owned_routes.get(ip)
 
             if len(self._owned_routes) >= _MAX_OWNED_ROUTES:
                 error_msg = f"Достигнут лимит маршрутов ({_MAX_OWNED_ROUTES})"
@@ -199,13 +209,23 @@ class RouteManager:
                 )
                 self._owned_routes[ip] = (snap.interface_luid, snap.interface_index, snap.gateway)
                 newly_added.add(ip)
+                if created_prefixes is not None:
+                    created_prefixes.add(prefix)
                 ok_count += 1
             except PermissionError as exc:
+                if previous_owner is not None:
+                    self._owned_routes[ip] = previous_owner
                 no_admin = True
                 error_msg = str(exc)
             except FileExistsError:
+                # The route appeared concurrently (another worker or external tool).
+                # Keep our previous ownership record so cleanup can still find it.
+                if previous_owner is not None:
+                    self._owned_routes[ip] = previous_owner
                 conflict_count += 1
             except OSError as exc:
+                if previous_owner is not None:
+                    self._owned_routes[ip] = previous_owner
                 error_msg = str(exc)
 
         return ok_count, conflict_count, no_admin, error_msg, newly_added
@@ -240,62 +260,87 @@ class RouteManager:
             ),
         )
 
-        with self._lock:
-            if self._closed:
-                return None
-            site_domain = self.match_site_for_hostname(host)
-            if site_domain is None:
-                return None
-            now = self._clock()
-            expires_at = now + ttl_val
-            disc = self._discovered_ips.setdefault(site_domain, {})
-            static_ips = set(self._domain_ips.get(site_domain, ()))
-            new_ips: list[str] = []
-            for ip in valid_ips:
-                if ip in disc:
+        with self._sync_lock:
+            with self._lock:
+                if self._closed or self._paused:
+                    return None
+                site_domain = self.match_site_for_hostname(host)
+                if site_domain is None:
+                    return None
+                now = self._clock()
+                expires_at = now + ttl_val
+                disc = self._discovered_ips.setdefault(site_domain, {})
+                static_ips = set(self._domain_ips.get(site_domain, ()))
+                new_ips: list[str] = []
+                for ip in valid_ips:
+                    if ip in disc:
+                        disc[ip] = expires_at
+                        continue
+                    if len(disc) >= _MAX_DISCOVERED_IPS_PER_SITE:
+                        continue
                     disc[ip] = expires_at
-                    continue
-                if len(disc) >= _MAX_DISCOVERED_IPS_PER_SITE:
-                    continue
-                disc[ip] = expires_at
-                if ip not in static_ips:
-                    new_ips.append(ip)
-            if not new_ips:
-                return None
+                    if ip not in static_ips:
+                        new_ips.append(ip)
+                if not new_ips:
+                    return None
 
-        snap = self._backend.snapshot()
-        added_ips: set[str] = set()
-        log_msg: str | None = None
-        with self._lock:
-            self._last_snapshot = snap
-            if self._closed:
-                return None
-            if snap.gateway is None or snap.interface_index is None or snap.interface_luid is None:
-                return None
-            if site_domain not in self._site_meta:
-                return None
+            snap = self._backend.snapshot()
+            added_ips: set[str] = set()
+            log_msg: str | None = None
+            with self._lock:
+                self._last_snapshot = snap
+                if self._closed or self._paused:
+                    return None
+                if snap.gateway is None or snap.interface_index is None or snap.interface_luid is None:
+                    return None
+                if site_domain not in self._site_meta:
+                    return None
 
-            self._invalidate_changed_gateway_routes(snap)
-            existing_by_prefix: dict[str, list] = {}
-            for route in snap.routes:
-                existing_by_prefix.setdefault(route.prefix, []).append(route)
+                ignored = self._invalidate_changed_gateway_routes(snap)
+                existing_by_prefix = self._existing_by_prefix(snap, ignored)
 
-            combined = self._combined_domain_ips_locked(site_domain, self._clock())
-            ok_count, conflict_count, no_admin, error_msg, added_ips = self._apply_ips_for_domain(
-                combined,
-                snap,
-                existing_by_prefix,
-            )
-            self._site_statuses[site_domain] = self._build_site_status(
-                site_domain,
-                combined,
-                ok_count,
-                conflict_count,
-                no_admin,
-                error_msg,
-            )
+                # Gateway invalidation removes every owned route, so re-apply all
+                # active sites from cached IPs, not only the triggering one.
+                created_prefixes: set[str] = set()
+                if ignored:
+                    for other in sorted(self._site_meta):
+                        if other == site_domain:
+                            continue
+                        other_ips = self._combined_domain_ips_locked(other, self._clock())
+                        if not other_ips:
+                            continue
+                        ok, conflict, no_admin, err, _ = self._apply_ips_for_domain(
+                            other_ips,
+                            snap,
+                            existing_by_prefix,
+                            created_prefixes,
+                        )
+                        self._site_statuses[other] = self._build_site_status(
+                            other,
+                            other_ips,
+                            ok,
+                            conflict,
+                            no_admin,
+                            err,
+                        )
 
-            log_msg = f"Поддомен {host} → {site_domain}: {', '.join(sorted(new_ips))}"
+                combined = self._combined_domain_ips_locked(site_domain, self._clock())
+                ok_count, conflict_count, no_admin, error_msg, added_ips = self._apply_ips_for_domain(
+                    combined,
+                    snap,
+                    existing_by_prefix,
+                    created_prefixes,
+                )
+                self._site_statuses[site_domain] = self._build_site_status(
+                    site_domain,
+                    combined,
+                    ok_count,
+                    conflict_count,
+                    no_admin,
+                    error_msg,
+                )
+
+                log_msg = f"Поддомен {host} → {site_domain}: {', '.join(sorted(new_ips))}"
 
         if log_msg:
             self._store.append_log("action", log_msg)
@@ -346,6 +391,7 @@ class RouteManager:
         force_resolve: bool = False,
         max_interval_sec: int = 300,
         due_only: bool = False,
+        paused: bool | None = None,
     ) -> dict[str, object]:
         with self._sync_lock:
             with self._lock:
@@ -354,6 +400,7 @@ class RouteManager:
                         "resolved": 0,
                         "added": 0,
                         "removed": 0,
+                        "remaining": len(self._owned_routes),
                         "snapshot": self._last_snapshot,
                     }
             return self._sync_sites_serialized(
@@ -361,6 +408,7 @@ class RouteManager:
                 force_resolve=force_resolve,
                 max_interval_sec=max_interval_sec,
                 due_only=due_only,
+                paused=paused,
             )
 
     def _sync_sites_serialized(
@@ -370,6 +418,7 @@ class RouteManager:
         force_resolve: bool = False,
         max_interval_sec: int = 300,
         due_only: bool = False,
+        paused: bool | None = None,
     ) -> dict[str, object]:
         snap = self._backend.snapshot()
         active_sites = {
@@ -382,6 +431,8 @@ class RouteManager:
         to_resolve: list[tuple[str, tuple[bool, tuple[str, ...]]]] = []
         with self._lock:
             self._last_snapshot = snap
+            if paused is not None:
+                self._paused = bool(paused)
             now = self._clock()
 
             for site in sites:
@@ -403,16 +454,50 @@ class RouteManager:
                     self._site_statuses.pop(stale_status, None)
                     self._clear_domain_issues(stale_status)
 
-            if not active_domains:
+            if self._paused:
+                for timer in list(self._pending_timers):
+                    timer.cancel()
+                self._pending_timers.clear()
                 removed_ips = self._prune_unused_routes_locked(set())
-                early_res: dict[str, object] | None = {"resolved": 0, "added": 0, "removed": len(removed_ips), "snapshot": snap}
+                remaining = len(self._owned_routes)
+                for domain in active_domains:
+                    if remaining:
+                        self._site_statuses[domain] = {
+                            "state": "warn",
+                            "text": "На паузе · часть маршрутов не удалена",
+                            "ips": [],
+                        }
+                    else:
+                        self._site_statuses[domain] = {"state": "paused", "text": "На паузе", "ips": []}
+                early_res: dict[str, object] | None = {
+                    "resolved": 0,
+                    "added": 0,
+                    "removed": len(removed_ips),
+                    "remaining": remaining,
+                    "snapshot": snap,
+                }
+            elif not active_domains:
+                removed_ips = self._prune_unused_routes_locked(set())
+                early_res = {
+                    "resolved": 0,
+                    "added": 0,
+                    "removed": len(removed_ips),
+                    "remaining": len(self._owned_routes),
+                    "snapshot": snap,
+                }
             elif snap.gateway is None or snap.interface_index is None or snap.interface_luid is None:
                 msg = snap.error or "Физический шлюз не найден"
                 for domain in active_domains:
                     self._site_statuses[domain] = {"state": "error", "text": msg, "ips": []}
                 self._log_once("__gateway__", "warn", msg)
                 removed_ips = self._prune_unused_routes_locked(set())
-                early_res = {"resolved": 0, "added": 0, "removed": len(removed_ips), "snapshot": snap}
+                early_res = {
+                    "resolved": 0,
+                    "added": 0,
+                    "removed": len(removed_ips),
+                    "remaining": len(self._owned_routes),
+                    "snapshot": snap,
+                }
             else:
                 early_res = None
                 self._logged_issues.pop("__gateway__", None)
@@ -461,6 +546,8 @@ class RouteManager:
                 with ThreadPoolExecutor(max_workers=min(6, len(to_resolve))) as pool:
                     for dom, bundle in pool.map(_lookup, to_resolve):
                         resolved_bundles[dom] = bundle
+            # Refresh snapshot after potentially slow DNS resolution so we never apply stale routes/gateway.
+            snap = self._backend.snapshot()
 
         all_added_ips: set[str] = set()
         reset_candidate_ips: set[str] = set()
@@ -468,60 +555,94 @@ class RouteManager:
         resolved_domains = 0
 
         with self._lock:
-            now = self._clock()
-            self._invalidate_changed_gateway_routes(snap)
-            existing_by_prefix: dict[str, list] = {}
-            for route in snap.routes:
-                existing_by_prefix.setdefault(route.prefix, []).append(route)
+            self._last_snapshot = snap
+            if self._closed or self._paused:
+                return {
+                    "resolved": 0,
+                    "added": 0,
+                    "removed": 0,
+                    "remaining": len(self._owned_routes),
+                    "snapshot": snap,
+                }
+            if snap.gateway is None or snap.interface_index is None or snap.interface_luid is None:
+                msg = snap.error or "Физический шлюз не найден"
+                for domain in active_domains:
+                    self._site_statuses[domain] = {"state": "error", "text": msg, "ips": []}
+                self._log_once("__gateway__", "warn", msg)
+                removed_ips = self._prune_unused_routes_locked(set())
+                remaining = len(self._owned_routes)
+                gateway_lost = True
+            else:
+                gateway_lost = False
+                now = self._clock()
+                ignored = self._invalidate_changed_gateway_routes(snap)
+                existing_by_prefix = self._existing_by_prefix(snap, ignored)
 
-            needed_ips: set[str] = set()
-            for domain in sorted(active_domains):
-                if domain not in self._site_meta:
-                    continue
-                was_active = domain in self._domain_ips
-                if domain in resolved_bundles:
-                    bundle = resolved_bundles[domain]
-                    if getattr(bundle, "error", None) or not getattr(bundle, "ips", None):
-                        err_text = getattr(bundle, "error", None) or f"Ошибка DNS для {domain}"
-                        self._site_statuses[domain] = {"state": "error", "text": "Ошибка DNS", "ips": []}
-                        self._log_once(f"dns:{domain}", "error", err_text)
+                needed_ips: set[str] = set()
+                created_prefixes: set[str] = set()
+                for domain in sorted(active_domains):
+                    if domain not in self._site_meta:
                         continue
-                    prev_ips = self._domain_ips.get(domain)
-                    ips = list(bundle.ips)
-                    self._domain_ips[domain] = ips
-                    self._domain_ttl_info[domain] = (now, bundle.min_ttl)
-                    if prev_ips is not None and set(ips) != set(prev_ips):
-                        self._store.append_log("action", f"DNS обновлён для {domain}: {len(ips)} IPv4")
+                    was_active = domain in self._domain_ips
+                    if domain in resolved_bundles:
+                        bundle = resolved_bundles[domain]
+                        if getattr(bundle, "error", None) or not getattr(bundle, "ips", None):
+                            err_text = getattr(bundle, "error", None) or f"Ошибка DNS для {domain}"
+                            self._site_statuses[domain] = {"state": "error", "text": "Ошибка DNS", "ips": []}
+                            self._log_once(f"dns:{domain}", "error", err_text)
+                            # Drop cached addresses so routes and QUIC-assist state stay consistent.
+                            self._domain_ips.pop(domain, None)
+                            self._domain_ttl_info.pop(domain, None)
+                            self._discovered_ips.pop(domain, None)
+                            continue
+                        prev_ips = self._domain_ips.get(domain)
+                        ips = list(bundle.ips)
+                        self._domain_ips[domain] = ips
+                        self._domain_ttl_info[domain] = (now, bundle.min_ttl)
+                        if prev_ips is not None and set(ips) != set(prev_ips):
+                            self._store.append_log("action", f"DNS обновлён для {domain}: {len(ips)} IPv4")
 
-                if domain not in self._domain_ips:
-                    continue
+                    if domain not in self._domain_ips:
+                        continue
 
-                resolved_domains += 1
-                self._logged_issues.pop(f"dns:{domain}", None)
+                    resolved_domains += 1
+                    self._logged_issues.pop(f"dns:{domain}", None)
 
-                combined_ips = self._combined_domain_ips_locked(domain, now)
-                needed_ips.update(combined_ips)
+                    combined_ips = self._combined_domain_ips_locked(domain, now)
+                    needed_ips.update(combined_ips)
 
-                ok_count, conflict_count, no_admin, error_msg, added_ips = self._apply_ips_for_domain(
-                    combined_ips,
-                    snap,
-                    existing_by_prefix,
-                )
-                all_added_ips.update(added_ips)
-                reset_candidate_ips.update(added_ips)
-                # Also reset existing VPN sockets for newly enabled/updated sites even when a pre-existing /32 route matched.
-                if not was_active or domain in resolved_bundles:
-                    reset_candidate_ips.update(combined_ips)
-                self._site_statuses[domain] = self._build_site_status(
-                    domain,
-                    combined_ips,
-                    ok_count,
-                    conflict_count,
-                    no_admin,
-                    error_msg,
-                )
+                    ok_count, conflict_count, no_admin, error_msg, added_ips = self._apply_ips_for_domain(
+                        combined_ips,
+                        snap,
+                        existing_by_prefix,
+                        created_prefixes,
+                    )
+                    all_added_ips.update(added_ips)
+                    reset_candidate_ips.update(added_ips)
+                    # Also reset existing VPN sockets for newly enabled/updated sites even when a pre-existing /32 route matched.
+                    if not was_active or domain in resolved_bundles:
+                        reset_candidate_ips.update(combined_ips)
+                    self._site_statuses[domain] = self._build_site_status(
+                        domain,
+                        combined_ips,
+                        ok_count,
+                        conflict_count,
+                        no_admin,
+                        error_msg,
+                    )
 
-            removed_ips = self._prune_unused_routes_locked(needed_ips)
+                removed_ips = self._prune_unused_routes_locked(needed_ips)
+                remaining = len(self._owned_routes)
+
+        if gateway_lost:
+            self._reset_rollback_tcp(removed_ips, snap.local_ip)
+            return {
+                "resolved": 0,
+                "added": 0,
+                "removed": len(removed_ips),
+                "remaining": remaining,
+                "snapshot": snap,
+            }
 
         if reset_candidate_ips and snap.local_ip:
             reset_vpn = reset_tcp_connections(
@@ -539,6 +660,7 @@ class RouteManager:
             "resolved": resolved_domains,
             "added": len(all_added_ips),
             "removed": len(removed_ips),
+            "remaining": remaining,
             "snapshot": snap,
         }
 
@@ -607,18 +729,35 @@ class RouteManager:
         self._logged_issues.pop(f"dns:{domain}", None)
         self._logged_issues.pop(f"route:{domain}", None)
 
-    def _invalidate_changed_gateway_routes(self, snap: NetworkSnapshot) -> None:
+    def _invalidate_changed_gateway_routes(self, snap: NetworkSnapshot) -> set[tuple[str, int, str]]:
+        removed: set[tuple[str, int, str]] = set()
         stale = [
             ip
             for ip, (luid, if_idx, gw) in self._owned_routes.items()
             if luid != snap.interface_luid or if_idx != snap.interface_index or gw != snap.gateway
         ]
         for ip in stale:
-            luid, if_idx, gw = self._owned_routes.pop(ip)
+            luid, if_idx, gw = self._owned_routes[ip]
             try:
                 self._backend.delete_host_route(luid, if_idx, ip, gw, BYPASSWAY_METRIC)
-            except (PermissionError, OSError):
-                pass
+            except (PermissionError, OSError) as exc:
+                self._log_once(f"del:{ip}", "warn", f"Ошибка удаления устаревшего маршрута {ip}: {exc}")
+                continue
+            self._owned_routes.pop(ip, None)
+            removed.add((f"{ip}/32", if_idx, gw))
+        return removed
+
+    @staticmethod
+    def _existing_by_prefix(
+        snap: NetworkSnapshot,
+        ignored: set[tuple[str, int, str]],
+    ) -> dict[str, list]:
+        existing_by_prefix: dict[str, list] = {}
+        for route in snap.routes:
+            if (route.prefix, route.interface_index, route.next_hop) in ignored:
+                continue
+            existing_by_prefix.setdefault(route.prefix, []).append(route)
+        return existing_by_prefix
 
     def _log_once(self, key: str, level: str, message: str) -> None:
         if self._logged_issues.get(key) == message:
@@ -666,21 +805,152 @@ class DnsRefreshWorker:
             self._thread = None
 
     def _run_loop(self) -> None:
+        failure_backoff = _MIN_WORKER_SLEEP_SECONDS
+        last_error_msg: str | None = None
         while not self._stop.is_set():
-            dns_cfg = self._store.snapshot()["dns"]
-            interval_sec = int(dns_cfg["interval_minutes"]) * 60
-            wait_sec = self._routes.next_refresh_delay(interval_sec) if dns_cfg["enabled"] else interval_sec
-            triggered = self._wakeup.wait(timeout=wait_sec)
-            self._wakeup.clear()
-            if self._stop.is_set():
-                return
-            if triggered:
-                continue
-            state = self._store.snapshot()
-            if not state["dns"]["enabled"]:
-                continue
-            has_direct = any(s.get("enabled") and s.get("route") == "direct" for s in state["sites"])
-            if has_direct:
-                summary = self._routes.refresh_due_sites(state["sites"], max_interval_sec=interval_sec)
-                if (summary.get("added") or summary.get("removed")) and self._on_routes_updated is not None:
-                    self._on_routes_updated()
+            try:
+                state = self._store.snapshot()
+                dns_cfg = state["dns"]
+                interval_sec = int(dns_cfg["interval_minutes"]) * 60
+                if state.get("paused"):
+                    wait_sec = float(interval_sec)
+                else:
+                    wait_sec = self._routes.next_refresh_delay(interval_sec) if dns_cfg["enabled"] else float(interval_sec)
+                triggered = self._wakeup.wait(timeout=wait_sec)
+                self._wakeup.clear()
+                if self._stop.is_set():
+                    return
+                if triggered:
+                    failure_backoff = _MIN_WORKER_SLEEP_SECONDS
+                    continue
+                state = self._store.snapshot()
+                if state.get("paused") or not state["dns"]["enabled"]:
+                    continue
+                has_direct = any(s.get("enabled") and s.get("route") == "direct" for s in state["sites"])
+                if has_direct:
+                    summary = self._routes.refresh_due_sites(state["sites"], max_interval_sec=interval_sec)
+                    if (summary.get("added") or summary.get("removed")) and self._on_routes_updated is not None:
+                        self._on_routes_updated()
+                failure_backoff = _MIN_WORKER_SLEEP_SECONDS
+                last_error_msg = None
+            except Exception as exc:
+                msg = f"DnsRefreshWorker: сбой обновления ({type(exc).__name__}: {exc})"
+                if msg != last_error_msg:
+                    last_error_msg = msg
+                    try:
+                        self._store.append_log("warn", msg)
+                    except Exception:
+                        pass
+                triggered = self._wakeup.wait(timeout=failure_backoff)
+                self._wakeup.clear()
+                if self._stop.is_set():
+                    return
+                failure_backoff = min(failure_backoff * 2.0, 120.0) if not triggered else _MIN_WORKER_SLEEP_SECONDS
+
+
+class NetworkMonitor:
+    """Debounced background detector for physical adapter, IP, gateway, and VPN changes."""
+
+    def __init__(
+        self,
+        snapshot_provider: Callable[[], NetworkSnapshot],
+        *,
+        on_network_changed: Callable[[NetworkSnapshot], None] | None = None,
+        poll_interval: float = 5.0,
+        debounce_sec: float = 1.5,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._snapshot_provider = snapshot_provider
+        self._on_network_changed = on_network_changed
+        self._poll_interval = max(0.05, float(poll_interval))
+        self._debounce_sec = max(0.0, float(debounce_sec))
+        self._clock = clock
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._last_sig: tuple | None = None
+        self._pending_sig: tuple | None = None
+        self._pending_snap: NetworkSnapshot | None = None
+        self._pending_since: float = 0.0
+
+    def set_on_network_changed(self, callback: Callable[[NetworkSnapshot], None] | None) -> None:
+        self._on_network_changed = callback
+
+    @staticmethod
+    def _signature(snap: NetworkSnapshot) -> tuple:
+        return (
+            snap.interface_index,
+            snap.interface_luid,
+            snap.local_ip,
+            snap.local_ip6,
+            snap.gateway,
+            snap.vpn_interfaces,
+        )
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run_loop, name="BypassWayNetMonitor", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        self._pending_sig = None
+        self._pending_snap = None
+
+    def check_once(self) -> bool:
+        """Poll snapshot once; returns True if a debounced network change callback was fired."""
+        if self._stop.is_set():
+            return False
+        try:
+            snap = self._snapshot_provider()
+        except Exception:
+            return False
+
+        if self._stop.is_set():
+            return False
+
+        sig = self._signature(snap)
+        now = self._clock()
+
+        if self._last_sig is None:
+            self._last_sig = sig
+            return False
+
+        if sig == self._last_sig:
+            self._pending_sig = None
+            self._pending_snap = None
+            return False
+
+        if sig != self._pending_sig:
+            self._pending_sig = sig
+            self._pending_snap = snap
+            self._pending_since = now
+            if self._debounce_sec > 0.0:
+                return False
+
+        if (now - self._pending_since) < self._debounce_sec:
+            return False
+
+        self._last_sig = sig
+        fired_snap = self._pending_snap or snap
+        self._pending_sig = None
+        self._pending_snap = None
+        if self._stop.is_set():
+            return False
+        cb = self._on_network_changed
+        if cb is not None:
+            try:
+                cb(fired_snap)
+            except Exception:
+                pass
+        return True
+
+    def _run_loop(self) -> None:
+        while not self._stop.is_set():
+            self.check_once()
+            wait_sec = min(self._poll_interval, max(0.05, self._debounce_sec / 2.0)) if self._pending_sig is not None else self._poll_interval
+            self._stop.wait(timeout=wait_sec)

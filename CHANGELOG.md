@@ -2,6 +2,14 @@
 
 ## Русский
 
+### 0.1.3 — 2026-12-10
+
+- Добавлена глобальная пауза всех правил («Пауза для всех сайтов и приложений» / «Возобновить правила») в системном трее и интерфейсе с сохранением пользовательских правил, отображением частичного отказа очистки и блокировкой фонового создания маршрутов во время паузы.
+- Добавлен `NetworkMonitor` с debounce для автоматической пересинхронизации маршрутов и `PacketEngine` при смене физического адаптера, IP, шлюза или VPN.
+- Повышена стабильность и производительность `PacketEngine` и `RouteManager`: фоновый поток обновления таблицы сокетов (`psutil` вынесен из пакетного цикла и `_lock`), generation guard и защита от deadlock в lifecycle WinDivert, LRU NAT/reverse с отдельными TTL для TCP (300 с) и UDP (120 с), устранена гонка `sync_sites` с пассивным DNS, сохранение ownership при ошибке удаления маршрута и устойчивый цикл `DnsRefreshWorker`.
+- Усилена безопасность и отказоустойчивость: абсолютные пути `System32\schtasks.exe` и `icacls.exe`, безопасный staging в `ProgramData`, pinned-IP HTTP(S) в `discovery`, fail-closed санитайзинг и карантин повреждённого `config.json` (включая битый UTF-8 и не-объектный JSON).
+- Обновлён интерфейс: плавные GPU-анимации вкладок, модалок, тостов и переключателей с поддержкой `prefers-reduced-motion`, плавный ресайз окна без мерцания и сохранение фокуса поиска при фоновых обновлениях.
+
 ### 0.1.2 — 2026-12-05
 
 - Исправлен пустой тёмно-серый экран при запуске на части систем: удалён конфликтный CSP-тег на `file://`, добавлен мгновенный рендер каркаса интерфейса до ответа `get_state`, изолирован `storage_path` WebView2 в `%LOCALAPPDATA%\BypassWay\webview2`, добавлено логирование ошибок `pywebview` в `crash.log` и убран лишний перезапуск UAC в установщике.
@@ -26,6 +34,14 @@
 ---
 
 ## English
+
+### 0.1.3 — 2026-12-10
+
+- Added global pause for all rules ("Pause all sites and apps" / "Resume rules") in the system tray and UI, preserving user rules, surfacing partial cleanup warnings, and blocking background route/WinDivert creation while paused.
+- Added debounced `NetworkMonitor` to automatically resync routes and `PacketEngine` on adapter, IP, gateway, or VPN changes.
+- Improved `PacketEngine` and `RouteManager` stability and performance: moved `psutil` socket table refreshes to a background thread outside the packet loop and `_lock`, added generation guards and deadlock-safe worker failure handling, switched NAT/reverse tables to synchronized LRU with separate TCP (300s) and UDP (120s) TTLs, fixed `sync_sites` vs passive DNS races, preserved ownership on delete failures, and hardened `DnsRefreshWorker`.
+- Hardened security and config resilience: absolute `System32\schtasks.exe` and `icacls.exe` paths, secure `ProgramData` task staging, pinned-IP HTTP(S) in discovery, fail-closed config sanitization, and quarantine for invalid UTF-8 / non-object JSON.
+- Polished UI with smooth GPU-composited transitions/animations (`prefers-reduced-motion` aware), flicker-free window resize, and search focus preservation during background updates.
 
 ### 0.1.2 — 2026-12-05
 

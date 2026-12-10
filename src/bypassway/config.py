@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 
 VALID_THEMES = ("light", "dark")
@@ -70,6 +71,7 @@ def default_state() -> dict:
         "quic_fallback": True,
         "close_action": "tray",
         "autostart": False,
+        "paused": False,
         "logs": [],
     }
 
@@ -150,10 +152,22 @@ def _sanitize_linked_domains(raw_linked: object, owner_domain: str) -> list[str]
 
 
 def _sanitize_route(value: object) -> str:
-    return value if value in VALID_ROUTES else "direct"
+    # Fail closed: an unknown/corrupt route must never silently bypass the VPN.
+    return value if value in VALID_ROUTES else "vpn"
 
 
-def _sanitize_state(raw: object) -> dict:
+def _coerce_enabled(value: object, default: bool) -> bool:
+    # Only a real JSON boolean counts; strings like "false" or numbers are malformed.
+    return value if isinstance(value, bool) else default
+
+
+def _require_bool(value: object, *, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name}: ожидается true или false")
+    return value
+
+
+def _sanitize_state(raw: object, repairs: list[str] | None = None) -> dict:
     base = default_state()
     if not isinstance(raw, dict):
         return base
@@ -166,6 +180,11 @@ def _sanitize_state(raw: object) -> dict:
         base["autostart"] = raw["autostart"]
     if isinstance(raw.get("quic_fallback"), bool):
         base["quic_fallback"] = raw["quic_fallback"]
+    if "paused" in raw:
+        if isinstance(raw.get("paused"), bool):
+            base["paused"] = raw["paused"]
+        elif repairs is not None:
+            repairs.append("paused: некорректное значение → false")
 
     dns_raw = raw.get("dns")
     if isinstance(dns_raw, dict):
@@ -190,11 +209,17 @@ def _sanitize_state(raw: object) -> dict:
             {
                 "domain": domain,
                 "route": _sanitize_route(item.get("route")),
-                "enabled": bool(item.get("enabled", True)),
-                "include_subdomains": bool(item.get("include_subdomains", True)),
+                "enabled": _coerce_enabled(item.get("enabled", True), False),
+                "include_subdomains": _coerce_enabled(item.get("include_subdomains", True), False),
                 "linked_domains": _sanitize_linked_domains(item.get("linked_domains"), domain),
             }
         )
+        if item.get("route") not in VALID_ROUTES and repairs is not None:
+            repairs.append(f"{domain}: неизвестный маршрут → vpn")
+        if not isinstance(item.get("enabled", True), bool) and repairs is not None:
+            repairs.append(f"{domain}: некорректный enabled → false")
+        if not isinstance(item.get("include_subdomains", True), bool) and repairs is not None:
+            repairs.append(f"{domain}: некорректный include_subdomains → false")
 
     seen_apps: set[str] = set()
     for item in raw.get("apps", []) if isinstance(raw.get("apps"), list) else []:
@@ -214,9 +239,13 @@ def _sanitize_state(raw: object) -> dict:
                 "executable": str(item.get("executable") or path_obj.name),
                 "path": raw_path,
                 "route": _sanitize_route(item.get("route")),
-                "enabled": bool(item.get("enabled", True)),
+                "enabled": _coerce_enabled(item.get("enabled", True), False),
             }
         )
+        if item.get("route") not in VALID_ROUTES and repairs is not None:
+            repairs.append(f"{raw_path}: неизвестный маршрут → vpn")
+        if not isinstance(item.get("enabled", True), bool) and repairs is not None:
+            repairs.append(f"{raw_path}: некорректный enabled → false")
 
     for item in raw.get("logs", []) if isinstance(raw.get("logs"), list) else []:
         if not isinstance(item, dict):
@@ -241,14 +270,58 @@ class ConfigStore:
         self._lock = threading.RLock()
         self._state = self._load()
 
+    def _quarantine_corrupt_file(self, reason: str) -> dict:
+        backup = self.data_dir / f"config.corrupt-{datetime.now():%Y%m%d-%H%M%S-%f}.json"
+        note = reason
+        try:
+            self.config_path.replace(backup)
+            note = f"{reason}; сохранён как {backup.name}"
+        except OSError:
+            pass
+        state = default_state()
+        state["logs"].insert(
+            0,
+            {"time": datetime.now().strftime("%H:%M"), "level": "warn", "message": note},
+        )
+        return state
+
     def _load(self) -> dict:
         if not self.config_path.exists():
             return default_state()
         try:
             raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return default_state()
-        return _sanitize_state(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            # Preserve the damaged file instead of silently overwriting it on the next save.
+            return self._quarantine_corrupt_file("config.json повреждён")
+        except OSError as exc:
+            state = default_state()
+            state["logs"].insert(
+                0,
+                {
+                    "time": datetime.now().strftime("%H:%M"),
+                    "level": "warn",
+                    "message": f"Не удалось прочитать config.json: {exc}",
+                },
+            )
+            return state
+        if not isinstance(raw, dict):
+            return self._quarantine_corrupt_file("config.json повреждён (ожидался JSON-объект)")
+        repairs: list[str] = []
+        state = _sanitize_state(raw, repairs=repairs)
+        if repairs:
+            summary = "; ".join(repairs[:5])
+            if len(repairs) > 5:
+                summary += f"; ещё {len(repairs) - 5}"
+            state["logs"].insert(
+                0,
+                {
+                    "time": datetime.now().strftime("%H:%M"),
+                    "level": "warn",
+                    "message": f"Конфигурация исправлена: {summary}",
+                },
+            )
+            del state["logs"][MAX_LOG_ENTRIES:]
+        return state
 
     def _save(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -258,7 +331,18 @@ class ConfigStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(payload)
-            os.replace(tmp_path, self.config_path)
+            last_err: OSError | None = None
+            for attempt in range(3):
+                try:
+                    os.replace(tmp_path, self.config_path)
+                    last_err = None
+                    break
+                except PermissionError as exc:
+                    last_err = exc
+                    if attempt < 2:
+                        time.sleep(0.03 * (attempt + 1))
+            if last_err is not None:
+                raise last_err
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
@@ -299,7 +383,7 @@ class ConfigStore:
     ) -> tuple[dict, int]:
         if route not in VALID_ROUTES:
             raise ValueError("Неизвестный маршрут")
-        sub_flag = bool(include_subdomains)
+        sub_flag = _require_bool(include_subdomains, name="include_subdomains")
         with self._lock:
             existing = {item["domain"] for item in self._state["sites"]}
             added = 0
@@ -345,7 +429,7 @@ class ConfigStore:
             return self.snapshot()
 
     def set_site_subdomains(self, domain: str, enabled: bool) -> dict:
-        flag = bool(enabled)
+        flag = _require_bool(enabled, name="enabled")
         with self._lock:
             item = self._find_site(domain)
             item["include_subdomains"] = flag
@@ -427,6 +511,8 @@ class ConfigStore:
             return self.snapshot()
 
     def set_dns_settings(self, enabled: bool, interval_minutes: int) -> dict:
+        if not isinstance(enabled, bool):
+            raise ValueError("Недопустимое значение автообновления DNS")
         if (
             not isinstance(interval_minutes, int)
             or isinstance(interval_minutes, bool)
@@ -450,13 +536,21 @@ class ConfigStore:
             return self.snapshot()
 
     def set_autostart(self, enabled: bool) -> dict:
+        flag = _require_bool(enabled, name="enabled")
         with self._lock:
-            self._state["autostart"] = bool(enabled)
+            self._state["autostart"] = flag
+            self._save()
+            return self.snapshot()
+
+    def set_paused(self, enabled: bool) -> dict:
+        flag = _require_bool(enabled, name="paused")
+        with self._lock:
+            self._state["paused"] = flag
             self._save()
             return self.snapshot()
 
     def set_quic_fallback(self, enabled: bool) -> dict:
-        flag = bool(enabled)
+        flag = _require_bool(enabled, name="enabled")
         with self._lock:
             self._state["quic_fallback"] = flag
             label = "включено" if flag else "отключено"

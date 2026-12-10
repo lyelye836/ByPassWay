@@ -61,23 +61,75 @@ def test_discover_related_domains_merges_and_filters_noise() -> None:
 
 def test_default_http_probe_blocks_ssrf_redirects_and_private_targets() -> None:
     import urllib.error
-    import urllib.request
     import pytest
-    from bypassway.discovery import _RecordingRedirectHandler, default_http_probe
+    from bypassway.discovery import _fetch_once, _resolve_public_addresses, default_http_probe
 
     # Direct probe to loopback/private host must fail before making any HTTP request.
     res = default_http_probe("127.0.0.1")
     assert res.error is not None
     assert res.chain_urls == ()
 
-    # Redirect handler must reject non-http schemes and private/loopback/metadata hosts.
-    handler = _RecordingRedirectHandler([])
-    req = urllib.request.Request("https://example.com/")
-    for bad_url in (
-        "http://127.0.0.1/admin",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://192.168.1.1/",
-        "file:///etc/passwd",
-    ):
+    with pytest.raises(urllib.error.URLError):
+        _fetch_once("http://127.0.0.1/", timeout=1.0)
+
+    # Private, link-local and metadata addresses must be rejected before connecting.
+    for bad_host in ("127.0.0.1", "169.254.169.254", "192.168.1.1"):
         with pytest.raises(urllib.error.URLError):
-            handler.redirect_request(req, None, 302, "Found", {}, bad_url)  # type: ignore[arg-type]
+            _resolve_public_addresses(bad_host)
+
+
+def test_fetch_once_connects_to_validated_ip_with_original_host(monkeypatch) -> None:
+    import http.server
+    import threading
+
+    import bypassway.discovery as discovery
+
+    seen: dict[str, str] = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen["host"] = str(self.headers.get("Host") or "")
+            body = b"<html>ok</html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr(discovery, "_resolve_public_addresses", lambda host: ["127.0.0.1"])
+        status, _headers, body = discovery._fetch_once(
+            f"http://example.test:{server.server_port}/", timeout=2.0
+        )
+        assert status == 200
+        assert "ok" in body
+        assert seen["host"].startswith("example.test")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_default_http_probe_follows_redirects_and_keeps_csp(monkeypatch) -> None:
+    import bypassway.discovery as discovery
+
+    calls: list[str] = []
+
+    def fake_fetch(url: str, *, timeout: float):
+        calls.append(url)
+        if len(calls) == 1:
+            return 302, {"location": "/next"}, ""
+        return 200, {"content-security-policy": "default-src 'self'"}, "<html>ok</html>"
+
+    monkeypatch.setattr(discovery, "_fetch_once", fake_fetch)
+    result = discovery.default_http_probe("example.test")
+
+    assert result.error is None
+    assert result.chain_urls == ("https://example.test/", "https://example.test/next")
+    assert result.csp == "default-src 'self'"

@@ -103,6 +103,10 @@ def test_config_handles_corrupted_json(tmp_path: Path) -> None:
     assert store.snapshot()["sites"] == []
     assert store.snapshot()["theme"] == "light"
 
+    backups = list(tmp_path.glob("config.corrupt-*.json"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "{broken json"
+
 
 def test_clear_logs_by_level(tmp_path: Path) -> None:
     store = ConfigStore(data_dir=tmp_path)
@@ -143,3 +147,99 @@ def test_config_rejects_bool_dns_interval(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError):
         store.set_dns_settings(True, True)  # type: ignore[arg-type]
+
+
+def test_config_sanitizes_invalid_types_fail_closed(tmp_path: Path) -> None:
+    import json
+
+    payload = {
+        "sites": [
+            {
+                "domain": "a.example",
+                "route": "strange",
+                "enabled": "false",
+                "include_subdomains": "yes",
+            }
+        ],
+        "apps": [
+            {
+                "name": "A",
+                "executable": "a.exe",
+                "path": r"C:\Apps\a.exe",
+                "route": "weird",
+                "enabled": "false",
+            }
+        ],
+    }
+    (tmp_path / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    state = ConfigStore(data_dir=tmp_path).snapshot()
+
+    assert state["sites"][0]["route"] == "vpn"
+    assert state["sites"][0]["enabled"] is False
+    assert state["sites"][0]["include_subdomains"] is False
+    assert state["apps"][0]["route"] == "vpn"
+    assert state["apps"][0]["enabled"] is False
+    assert any("Конфигурация исправлена" in entry["message"] for entry in state["logs"])
+
+
+def test_config_rejects_non_bool_flags(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    store.add_sites(["a.example"], "direct")
+
+    with pytest.raises(ValueError):
+        store.set_site_subdomains("a.example", "yes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.set_quic_fallback(1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.set_autostart("false")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.add_sites(["b.example"], "direct", include_subdomains="yes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.set_dns_settings("true", 5)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        store.set_paused("true")  # type: ignore[arg-type]
+
+
+def test_config_handles_invalid_utf8_empty_and_non_dict_json(tmp_path: Path) -> None:
+    # 1. Invalid UTF-8 bytes must not crash ConfigStore; file is quarantined.
+    d1 = tmp_path / "utf8"
+    d1.mkdir()
+    (d1 / "config.json").write_bytes(b"\xff\xfe\x00\x01")
+    st1 = ConfigStore(data_dir=d1).snapshot()
+    assert st1["sites"] == []
+    assert list(d1.glob("config.corrupt-*.json"))
+    assert any("повреждён" in entry["message"] for entry in st1["logs"])
+
+    # 2. Valid non-object JSON ([]) must be quarantined with a warning.
+    d2 = tmp_path / "nondict"
+    d2.mkdir()
+    (d2 / "config.json").write_text("[]", encoding="utf-8")
+    st2 = ConfigStore(data_dir=d2).snapshot()
+    assert st2["sites"] == []
+    assert list(d2.glob("config.corrupt-*.json"))
+    assert any("JSON-объект" in entry["message"] for entry in st2["logs"])
+
+    # 3. Empty file must be quarantined cleanly.
+    d3 = tmp_path / "empty"
+    d3.mkdir()
+    (d3 / "config.json").write_text("", encoding="utf-8")
+    st3 = ConfigStore(data_dir=d3).snapshot()
+    assert st3["paused"] is False
+    assert list(d3.glob("config.corrupt-*.json"))
+
+
+def test_config_persists_and_sanitizes_paused_flag(tmp_path: Path) -> None:
+    import json
+
+    store = ConfigStore(data_dir=tmp_path)
+    assert store.snapshot()["paused"] is False
+    store.set_paused(True)
+    reloaded = ConfigStore(data_dir=tmp_path)
+    assert reloaded.snapshot()["paused"] is True
+
+    # Malformed paused value must fail closed to False with repair log.
+    (tmp_path / "config.json").write_text(json.dumps({"paused": "yes"}), encoding="utf-8")
+    repaired = ConfigStore(data_dir=tmp_path).snapshot()
+    assert repaired["paused"] is False
+    assert any("paused" in entry["message"] for entry in repaired["logs"])

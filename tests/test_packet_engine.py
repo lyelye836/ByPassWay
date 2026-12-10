@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import struct
 import socket
+import threading
 
 import psutil
 import pydivert
@@ -26,17 +27,22 @@ class _FakeHandle:
         self.opened = False
         self.closed = False
         self.sent: list[tuple[pydivert.Packet, bool]] = []
+        self._closed_event = threading.Event()
 
     def open(self) -> None:
         if self.fail_open is not None:
             raise self.fail_open
         self.opened = True
+        self._closed_event.clear()
 
     def close(self) -> None:
         self.closed = True
         self.opened = False
+        self._closed_event.set()
 
     def recv(self):
+        # Block like a real WinDivert handle; close() unblocks the recv loop.
+        self._closed_event.wait(timeout=5.0)
         raise OSError("closed")
 
     def send(self, packet: pydivert.Packet, recalculate_checksum: bool = True) -> int:
@@ -518,6 +524,117 @@ def test_packet_engine_stop_prevents_reopening_handles(tmp_path: Path) -> None:
     assert len(handles) == count_before_stop
 
 
+def test_packet_engine_counts_send_and_dns_failures(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+
+    class _SendFailHandle(_FakeHandle):
+        def send(self, packet, recalculate_checksum: bool = True) -> int:
+            raise OSError("send failed")
+
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _SendFailHandle())
+    packet = _ipv4_udp_packet("192.168.1.90", "93.184.216.34", 50000, 443)
+    engine._safe_send(_SendFailHandle(), packet, recalculate_checksum=False)
+    assert engine.packet_stats()["send_failures"] == 1
+
+    def boom(*args) -> None:
+        raise RuntimeError("callback failed")
+
+    engine.set_dns_callback(boom)
+    engine.sync_site_assist(direct_site_ips=set(), dns_sniff=True, quic_fallback=False)
+    engine._dns_queue.put(("a.example", ("1.1.1.1",), 60))
+    for _ in range(100):
+        if engine.packet_stats()["dns_callback_errors"] >= 1:
+            break
+        import time
+
+        time.sleep(0.01)
+    assert engine.packet_stats()["dns_callback_errors"] == 1
+    engine.stop()
+
+
+def test_packet_engine_endpoint_eviction_cleans_port_owner(tmp_path: Path, monkeypatch) -> None:
+    import bypassway.packet_engine as pe
+
+    monkeypatch.setattr(pe, "_MAX_ENDPOINT_PORTS", 2)
+    engine = PacketEngine(
+        ConfigStore(data_dir=tmp_path),
+        divert_factory=lambda *a, **kw: _FakeHandle(),
+        pid_exe_resolver=lambda pid: f"proc{pid}.exe",
+    )
+    for i in range(3):
+        engine.handle_socket_event(4, i + 1, 100 + i, int(Protocol.TCP), 50000 + i)
+
+    assert len(engine._endpoint_ports) == 2
+    assert (int(Protocol.TCP), 50000) not in engine._port_owners
+    assert (int(Protocol.TCP), 50001) in engine._port_owners
+    assert (int(Protocol.TCP), 50002) in engine._port_owners
+    engine.stop()
+
+
+def test_worker_loop_exits_when_generation_changed(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+
+    class _RecvCounter(_FakeHandle):
+        def __init__(self) -> None:
+            super().__init__()
+            self.recv_calls = 0
+
+        def recv(self):
+            self.recv_calls += 1
+            raise OSError("unexpected recv")
+
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _RecvCounter())
+    handle = _RecvCounter()
+    engine._network_handle = handle
+    engine._running = True
+    other = threading.Thread(target=lambda: None)
+    other.start()
+    engine._network_thread = other  # a different generation
+
+    engine._network_loop()
+
+    assert handle.recv_calls == 0
+    engine.stop()
+    other.join(timeout=1.0)
+
+
+def test_packet_engine_restarts_after_worker_failure(tmp_path: Path, monkeypatch) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    handles: list[_FakeHandle] = []
+
+    def factory(*args, **kwargs):
+        h = _FakeHandle()
+        handles.append(h)
+        return h
+
+    exe_path = r"C:\Apps\game.exe"
+    engine = PacketEngine(
+        store,
+        divert_factory=factory,
+        conn_provider=lambda kind="inet": [],
+        pid_exe_resolver=lambda pid: exe_path if pid == 101 else None,
+    )
+    app_entry = {"name": "Game", "executable": "game.exe", "path": exe_path, "route": "direct", "enabled": True}
+    engine.sync_apps([app_entry], _snapshot())
+    assert engine._running
+
+    # Avoid a real timer in the test; exercise the failure and restart path directly.
+    monkeypatch.setattr(engine, "_schedule_net_restart", lambda delay: None)
+    engine._on_net_worker_failure(OSError("boom"), source="network")
+
+    assert engine._running is False
+    assert next(iter(engine.app_statuses().values()))["state"] == "error"
+    assert engine._worker_failures == 1
+
+    handles_before_restart = len(handles)
+    engine._restart_net()
+
+    assert engine._running is True
+    assert len(handles) > handles_before_restart
+    assert next(iter(engine.app_statuses().values()))["state"] == "active"
+    engine.stop()
+
+
 def test_packet_engine_stop_unblocks_full_dns_queue_without_callback(tmp_path: Path) -> None:
     import queue
     import threading
@@ -756,3 +873,226 @@ def test_packet_engine_tracks_inbound_ipv4_fragments(tmp_path: Path) -> None:
     engine.process_network_packet(in_frag2, net_handle, now=1.2)
     assert net_handle.sent[-1][0].dst_addr == "10.119.134.186"
     engine.stop()
+
+
+def test_stale_worker_failure_does_not_kill_new_generation(tmp_path: Path, monkeypatch) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeHandle(),
+        conn_provider=lambda kind="inet": [],
+    )
+    app_entry = {"name": "Game", "executable": "game.exe", "path": r"C:\Apps\game.exe", "route": "direct", "enabled": True}
+    engine.sync_apps([app_entry], _snapshot())
+    assert engine._running is True
+    old_gen = engine._net_gen - 1
+
+    monkeypatch.setattr(engine, "_schedule_net_restart", lambda delay: None)
+    engine._on_net_worker_failure(OSError("stale error"), source="network", gen=old_gen)
+
+    assert engine._running is True
+    assert next(iter(engine.app_statuses().values()))["state"] == "active"
+    assert engine.packet_stats()["worker_failures"] == 0
+    engine.stop()
+
+
+def test_concurrent_restart_and_stop_never_leaks_handles(tmp_path: Path) -> None:
+    for _ in range(15):
+        handles: list[_FakeHandle] = []
+
+        def factory(*args, **kwargs):
+            h = _FakeHandle()
+            handles.append(h)
+            return h
+
+        store = ConfigStore(data_dir=tmp_path)
+        engine = PacketEngine(store, divert_factory=factory, conn_provider=lambda kind="inet": [])
+        app_entry = {"name": "Game", "executable": "game.exe", "path": r"C:\Apps\game.exe", "route": "direct", "enabled": True}
+        engine.sync_apps([app_entry], _snapshot())
+
+        t1 = threading.Thread(target=engine._restart_net)
+        t2 = threading.Thread(target=engine.stop)
+        t1.start()
+        t2.start()
+        t1.join(timeout=3.0)
+        t2.join(timeout=3.0)
+
+        assert all(h.closed for h in handles), "Every opened handle must be closed after stop()"
+
+
+def test_nat_lru_eviction_and_reverse_consistency(tmp_path: Path, monkeypatch) -> None:
+    import bypassway.packet_engine as pe
+
+    monkeypatch.setattr(pe, "_MAX_NAT_ENTRIES", 2)
+    store = ConfigStore(data_dir=tmp_path)
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeHandle(), conn_provider=lambda kind="inet": [])
+
+    k1 = (socket.AF_INET, int(Protocol.TCP), 50001, "1.1.1.1", 443)
+    r1 = (socket.AF_INET, int(Protocol.TCP), "1.1.1.1", 443, 50001)
+    k2 = (socket.AF_INET, int(Protocol.TCP), 50002, "2.2.2.2", 443)
+    r2 = (socket.AF_INET, int(Protocol.TCP), "2.2.2.2", 443, 50002)
+    k3 = (socket.AF_INET, int(Protocol.TCP), 50003, "3.3.3.3", 443)
+    r3 = (socket.AF_INET, int(Protocol.TCP), "3.3.3.3", 443, 50003)
+
+    engine._record_nat_pair(k1, r1, "10.0.0.2", 1.0)
+    engine._record_nat_pair(k2, r2, "10.0.0.2", 2.0)
+    # Refresh k1 so k2 becomes the least-recently-used entry.
+    engine._record_nat_pair(k1, r1, "10.0.0.2", 3.0)
+    engine._record_nat_pair(k3, r3, "10.0.0.2", 4.0)
+
+    # k2/r2 must be evicted together; k1/r1 and k3/r3 must stay intact.
+    assert k2 not in engine._nat and r2 not in engine._reverse
+    assert k1 in engine._nat and r1 in engine._reverse
+    assert k3 in engine._nat and r3 in engine._reverse
+
+    # TCP entry survives 200s (>120s UDP TTL, <300s TCP TTL); UDP entry expires at 200s.
+    ku = (socket.AF_INET, int(Protocol.UDP), 50004, "4.4.4.4", 53)
+    ru = (socket.AF_INET, int(Protocol.UDP), "4.4.4.4", 53, 50004)
+    monkeypatch.setattr(pe, "_MAX_NAT_ENTRIES", 10)
+    engine._record_nat_pair(ku, ru, "10.0.0.2", 4.0)
+    engine._last_prune = 0.0
+    engine._maybe_prune_locked(200.0)
+    assert k1 in engine._nat and r1 in engine._reverse
+    assert ku not in engine._nat and ru not in engine._reverse
+    engine.stop()
+
+
+def test_refresh_socket_table_does_not_hold_lock_during_psutil(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    lock_free: list[bool] = []
+    engine_ref: list[PacketEngine] = []
+
+    def slow_conn_provider(kind: str = "inet"):
+        eng = engine_ref[0]
+        got_lock = [False]
+
+        def probe() -> None:
+            if eng._lock.acquire(blocking=False):
+                got_lock[0] = True
+                eng._lock.release()
+
+        t = threading.Thread(target=probe)
+        t.start()
+        t.join(timeout=1.0)
+        lock_free.append(got_lock[0])
+        return []
+
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeHandle(), conn_provider=slow_conn_provider)
+    engine_ref.append(engine)
+    engine._refresh_socket_table(force=True, now=10.0)
+    assert lock_free == [True]
+    engine.stop()
+
+
+def test_packet_engine_paused_blocks_handles_and_restart(tmp_path: Path) -> None:
+    handles: list[_FakeHandle] = []
+
+    def factory(*args, **kwargs):
+        h = _FakeHandle()
+        handles.append(h)
+        return h
+
+    store = ConfigStore(data_dir=tmp_path)
+    engine = PacketEngine(store, divert_factory=factory, conn_provider=lambda kind="inet": [])
+    app_entry = {"name": "Game", "executable": "game.exe", "path": r"C:\Apps\game.exe", "route": "direct", "enabled": True}
+    engine.sync_apps([app_entry], _snapshot())
+    assert engine._running is True
+
+    res = engine.sync_apps([app_entry], _snapshot(), paused=True)
+    assert res["remaining"] == 0
+    assert engine._running is False
+    assert all(h.closed for h in handles)
+    assert next(iter(engine.app_statuses().values()))["state"] == "paused"
+
+    count_paused = len(handles)
+    engine._restart_net()
+    engine._restart_dns()
+    assert len(handles) == count_paused
+    engine.stop()
+
+
+def test_process_network_packet_does_not_block_on_cold_psutil_refresh(tmp_path: Path) -> None:
+    import time
+
+    store = ConfigStore(data_dir=tmp_path)
+    exe_path = r"C:\Apps\browser.exe"
+    refresh_done = threading.Event()
+
+    def slow_conns(kind: str = "inet"):
+        time.sleep(0.08)
+        refresh_done.set()
+        return [
+            SimpleNamespace(
+                pid=707,
+                status=psutil.CONN_LISTEN,
+                type=socket.SOCK_STREAM,
+                laddr=SimpleNamespace(ip="10.0.0.2", port=54321),
+                raddr=(),
+            )
+        ]
+
+    handles: list[_FakeHandle] = []
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: handles.append(_FakeHandle()) or handles[-1],
+        conn_provider=slow_conns,
+        pid_exe_resolver=lambda pid: exe_path if pid == 707 else None,
+    )
+    app_entry = {"name": "Browser", "executable": "browser.exe", "path": exe_path, "route": "direct", "enabled": True}
+    engine.sync_apps([app_entry], _snapshot())
+    net_handle = handles[-1]
+    engine._port_owners.clear()
+    engine._last_table_refresh = 0.0
+
+    pkt = _ipv4_tcp_packet("10.119.134.186", "93.184.216.34", 54321, 443, Direction.OUTBOUND)
+    t0 = time.perf_counter()
+    engine.process_network_packet(pkt, net_handle, now=100.0)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    # Packet pipeline must NOT wait for the 80 ms slow psutil scan.
+    assert elapsed_ms < 25.0, f"process_network_packet stalled for {elapsed_ms:.1f} ms"
+    assert refresh_done.wait(timeout=2.0)
+    # Wait briefly for atomic cache swap after slow_conns returns.
+    for _ in range(50):
+        if (int(Protocol.TCP), 54321) in engine._port_owners:
+            break
+        time.sleep(0.01)
+    assert engine._port_owners.get((int(Protocol.TCP), 54321)) == exe_path.lower()
+    engine.stop()
+
+
+def test_worker_failure_during_stop_does_not_deadlock_join(tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    store = ConfigStore(data_dir=tmp_path)
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeHandle(),
+        conn_provider=lambda kind="inet": [],
+    )
+    app_entry = {"name": "Game", "executable": "game.exe", "path": r"C:\Apps\game.exe", "route": "direct", "enabled": True}
+    engine.sync_apps([app_entry], _snapshot())
+    monkeypatch.setattr(engine, "_schedule_net_restart", lambda delay: None)
+
+    # Simulate a worker thread failing right as stop() acquires _lifecycle_lock and joins it.
+    entered_failure = threading.Event()
+    cur_gen = engine._net_gen
+
+    def racing_worker() -> None:
+        entered_failure.set()
+        engine._on_net_worker_failure(OSError("race"), source="network", gen=cur_gen)
+
+    # Replace _network_thread with our racing worker while holding _lifecycle_lock as stop() would.
+    t = threading.Thread(target=racing_worker, daemon=True)
+    with engine._lifecycle_lock:
+        engine._network_thread = t
+        t.start()
+        assert entered_failure.wait(timeout=1.0)
+        time.sleep(0.02)
+        t0 = time.perf_counter()
+        engine.stop()
+        stop_elapsed = time.perf_counter() - t0
+
+    # Must complete far faster than the 1.5s join timeout (no deadlock).
+    assert stop_elapsed < 0.5
+    assert not t.is_alive()

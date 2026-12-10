@@ -61,6 +61,15 @@ def test_tray_controller_state_and_tooltip_truncation() -> None:
     assert fake_ni.disposed is True
 
 
+def test_tray_tooltip_reflects_paused_and_warning_state() -> None:
+    assert format_tray_tooltip({"paused": True, "sites": [{"enabled": True, "route": "direct"}]}) == (
+        "BypassWay · на паузе"
+    )
+    assert format_tray_tooltip({"paused": True, "pause_warning": "Остался 1 маршрут"}) == (
+        "BypassWay · пауза (не все маршруты удалены)"
+    )
+
+
 def test_summarize_tray_state_and_tooltip() -> None:
     idle = summarize_tray_state(
         {
@@ -119,4 +128,13 @@ def test_tray_update_tooltip_after_dispose_is_safe_and_dispose_blocks() -> None:
     assert dispose_block is True
     dispose_fn()  # type: ignore[misc]
     assert fake_ni.disposed is True
+
+
+def test_tray_tooltip_reflects_paused_and_warning_state() -> None:
+    assert format_tray_tooltip({"paused": True, "sites": [{"enabled": True, "route": "direct"}]}) == (
+        "BypassWay · на паузе"
+    )
+    assert format_tray_tooltip({"paused": True, "pause_warning": "Остался 1 маршрут"}) == (
+        "BypassWay · пауза (не все маршруты удалены)"
+    )
 

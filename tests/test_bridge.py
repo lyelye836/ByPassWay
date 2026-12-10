@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import threading
 
 from bypassway.bridge import Bridge
 from bypassway.config import ConfigStore
@@ -39,13 +41,17 @@ class _FakeRouteBackend:
 
 
 class _FakeDivert:
+    def __init__(self) -> None:
+        self._closed = threading.Event()
+
     def open(self) -> None:
-        return None
+        self._closed.clear()
 
     def close(self) -> None:
-        return None
+        self._closed.set()
 
     def recv(self):
+        self._closed.wait(timeout=5.0)
         raise OSError("closed")
 
 
@@ -298,6 +304,60 @@ def test_bridge_titlebar_mode_and_window_actions(tmp_path: Path) -> None:
     bridge.shutdown()
 
 
+def test_bridge_rejects_coerced_values(tmp_path: Path) -> None:
+    bridge = _make_bridge(tmp_path)
+
+    assert bridge.set_dns_settings(True, 5.9)["ok"] is False  # type: ignore[arg-type]
+    assert bridge.set_dns_settings(True, True)["ok"] is False  # type: ignore[arg-type]
+    assert bridge.set_quic_fallback("false")["ok"] is False  # type: ignore[arg-type]
+    assert bridge.add_site("bad.example", "direct", "yes")["ok"] is False  # type: ignore[arg-type]
+    assert bridge.add_site(123)["ok"] is False  # type: ignore[arg-type]
+    assert bridge.set_autostart("false")["ok"] is False  # type: ignore[arg-type]
+    bridge.shutdown()
+
+
+def test_bridge_caches_autostart_and_survives_timeout(tmp_path: Path) -> None:
+    bridge = _make_bridge(tmp_path)
+    calls: list[int] = []
+    fail = [False]
+
+    def checker() -> bool:
+        calls.append(1)
+        if fail[0]:
+            raise subprocess.TimeoutExpired(["schtasks"], 10)
+        return True
+
+    bridge._autostart_checker = checker
+    bridge._autostart_cache = None
+
+    first = bridge.get_state()
+    assert first["ok"] is True
+    assert first["state"]["autostart"] is True
+
+    # A second state build must reuse the cached result instead of spawning schtasks again.
+    bridge.get_state()
+    assert len(calls) == 1
+
+    # A timeout must not break the state payload; the persisted value is shown.
+    fail[0] = True
+    bridge._autostart_cache = None
+    third = bridge.get_state()
+    assert third["ok"] is True
+    assert third["state"]["autostart"] is False
+
+    calls_after_timeout = len(calls)
+    bridge.get_state()
+    assert len(calls) == calls_after_timeout
+
+    def fail_setter(_: bool) -> None:
+        raise subprocess.TimeoutExpired(["schtasks"], 15)
+
+    bridge._autostart_setter = fail_setter
+    result = bridge.set_autostart(True)
+    assert result["ok"] is False
+    bridge.shutdown()
+
+
 def test_bridge_shutdown_is_idempotent(tmp_path: Path) -> None:
     store = ConfigStore(data_dir=tmp_path)
     calls: list[str] = []
@@ -361,4 +421,163 @@ def test_bridge_refresh_dns_now_distinguishes_dns_failure_from_no_sites(tmp_path
     res = bridge.refresh_dns_now()
     assert res["ok"] is True
     assert "Нет активных прямых сайтов" not in res["message"]
+    bridge.shutdown()
+
+
+def test_bridge_global_pause_and_resume_preserves_rules(tmp_path: Path) -> None:
+    from bypassway.routes import NetworkMonitor
+
+    exe = tmp_path / "game.exe"
+    exe.write_bytes(b"MZ")
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=("TAP-Windows",),
+        vpn_status="Обнаружен (TAP-Windows)",
+        routes=(),
+    )
+    routes = RouteManager(store, backend=_FakeRouteBackend(snap), resolver=lambda _d: ["93.184.216.34"])
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeDivert(), conn_provider=lambda kind="inet": [])
+    monitor = NetworkMonitor(lambda: snap, debounce_sec=0.0)
+    bridge = Bridge(
+        store,
+        routes=routes,
+        packet_engine=engine,
+        net_monitor=monitor,
+        autostart_checker=lambda: False,
+    )
+
+    bridge.add_site("example.com", "direct")
+    bridge.add_app(str(exe), "direct")
+    assert routes.owned_ips() == {"93.184.216.34"}
+    assert engine._running is True
+
+    # Pause clears routes & handles, preserves user rules, and is idempotent.
+    p1 = bridge.set_paused(True)
+    assert p1["ok"] is True and p1["paused"] is True and p1["partial"] is False
+    assert routes.owned_ips() == set()
+    assert engine._running is False
+    assert p1["state"]["sites"][0]["enabled"] is True
+    assert p1["state"]["sites"][0]["route"] == "direct"
+    assert p1["state"]["apps"][0]["enabled"] is True
+
+    # Repeated pause is safe.
+    p2 = bridge.set_paused(True)
+    assert p2["ok"] is True and p2["paused"] is True
+
+    # DNS refresh and network change during pause must NOT create routes.
+    dns_res = bridge.refresh_dns_now()
+    assert dns_res["ok"] is True and "паузе" in dns_res["message"]
+    bridge._on_network_changed(snap)
+    assert routes.owned_ips() == set()
+    assert engine._running is False
+
+    # Resume restores site and app routing cleanly.
+    r1 = bridge.set_paused(False)
+    assert r1["ok"] is True and r1["paused"] is False
+    assert routes.owned_ips() == {"93.184.216.34"}
+    assert engine._running is True
+    assert r1["state"]["sites"][0]["status"]["state"] == "active"
+    assert r1["state"]["apps"][0]["status"]["state"] == "active"
+    bridge.shutdown()
+
+
+def test_bridge_pause_partial_cleanup_reports_warning_and_allows_retry(tmp_path: Path) -> None:
+    class _FailDeleteBackend(_FakeRouteBackend):
+        def __init__(self, snapshot: NetworkSnapshot) -> None:
+            super().__init__(snapshot)
+            self.fail_delete = False
+
+        def delete_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            if self.fail_delete:
+                raise PermissionError("Нужны права администратора")
+            super().delete_host_route(interface_luid, interface_index, ip, gateway, metric)
+
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=(),
+        vpn_status="Не обнаружен",
+        routes=(),
+    )
+    backend = _FailDeleteBackend(snap)
+    routes = RouteManager(store, backend=backend, resolver=lambda _d: ["93.184.216.34"])
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeDivert(), conn_provider=lambda kind="inet": [])
+    bridge = Bridge(store, routes=routes, packet_engine=engine, autostart_checker=lambda: False)
+
+    bridge.add_site("example.com", "direct")
+    assert routes.owned_ips() == {"93.184.216.34"}
+
+    # Simulate partial cleanup failure during pause.
+    backend.fail_delete = True
+    res = bridge.set_paused(True)
+    assert res["ok"] is True
+    assert res["partial"] is True
+    assert res["remaining_routes"] == 1
+    assert res["state"]["pause_warning"]
+    assert res["state"]["sites"][0]["status"]["state"] == "warn"
+
+    # Retrying pause after permissions recover clears the remaining route and warning.
+    backend.fail_delete = False
+    retry = bridge.set_paused(True)
+    assert retry["ok"] is True
+    assert retry["partial"] is False
+    assert retry["remaining_routes"] == 0
+    assert retry["state"]["pause_warning"] is None
+    assert retry["state"]["sites"][0]["status"]["state"] == "paused"
+    bridge.shutdown()
+
+
+def test_bridge_restart_in_paused_state_creates_no_routes_or_handles(tmp_path: Path) -> None:
+    exe = tmp_path / "game.exe"
+    exe.write_bytes(b"MZ")
+    store1 = ConfigStore(data_dir=tmp_path)
+    store1.add_sites(["example.com"], "direct", auto_link_companions=False)
+    store1.add_app(str(exe), "direct")
+    store1.set_paused(True)
+
+    # Simulate fresh process restart loading paused=True from config.json.
+    store2 = ConfigStore(data_dir=tmp_path)
+    assert store2.snapshot()["paused"] is True
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=(),
+        vpn_status="Не обнаружен",
+        routes=(),
+    )
+    opened_handles: list[_FakeDivert] = []
+    routes = RouteManager(store2, backend=_FakeRouteBackend(snap), resolver=lambda _d: ["93.184.216.34"])
+    engine = PacketEngine(
+        store2,
+        divert_factory=lambda *a, **kw: opened_handles.append(_FakeDivert()) or opened_handles[-1],
+        conn_provider=lambda kind="inet": [],
+    )
+    bridge = Bridge(store2, routes=routes, packet_engine=engine, autostart_checker=lambda: False)
+
+    bridge.sync_all(force_resolve=True)
+    assert routes.owned_ips() == set()
+    assert opened_handles == []
+    assert bridge.reconnect_apps()["message"].startswith("Правила на паузе")
+    assert opened_handles == []
+
+    # Resuming after restart restores routes and WinDivert handles.
+    res = bridge.set_paused(False)
+    assert res["ok"] is True and res["paused"] is False
+    assert routes.owned_ips() == {"93.184.216.34"}
+    assert len(opened_handles) >= 2
     bridge.shutdown()

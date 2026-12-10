@@ -14,6 +14,11 @@
   --sb: rgba(0, 0, 0, .18);
   --sb-hover: rgba(0, 0, 0, .32);
   --r: 10px;
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-std: cubic-bezier(.4, 0, .2, 1);
+  --dur-fast: 140ms;
+  --dur-med: 200ms;
+  --dur-modal: 210ms;
 }
 
 :root[data-theme=dark] {
@@ -76,6 +81,7 @@ body {
   color: var(--tx);
   overflow: hidden;
   user-select: none;
+  transition: background-color var(--dur-med) var(--ease-std), color var(--dur-med) var(--ease-std);
 }
 
 button, input, select {
@@ -99,6 +105,7 @@ svg {
   flex-direction: column;
   height: 100%;
   min-width: 0;
+  transition: border-radius var(--dur-fast) var(--ease-std);
 }
 
 :root[data-titlebar=custom] .shell {
@@ -142,6 +149,7 @@ svg {
   display: grid;
   place-items: center;
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std);
 }
 
 .tb-btn svg {
@@ -239,10 +247,23 @@ aside {
   width: 100%;
   color: var(--tx);
   overflow: hidden;
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), box-shadow var(--dur-med) var(--ease-out);
 }
 
 .nav:hover, .foot:hover {
   background: var(--hover);
+}
+
+.nav:active, .foot:active {
+  transform: scale(.985);
+}
+
+.foot.is-paused {
+  color: var(--warn);
+}
+
+.foot.is-paused svg {
+  color: var(--warn);
 }
 
 .nav.on {
@@ -280,6 +301,57 @@ main {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  contain: layout style;
+  transition: background-color var(--dur-med) var(--ease-std), border-color var(--dur-med) var(--ease-std);
+}
+
+.view-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.view-wrap.view-enter {
+  animation: viewIn var(--dur-med) var(--ease-out) both;
+}
+
+.pause-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--sub);
+  font-size: 13px;
+  animation: viewIn var(--dur-med) var(--ease-out) both;
+}
+
+.pause-banner.warn {
+  border-color: var(--warn);
+}
+
+.pause-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.pause-banner-info .dot {
+  background: var(--warn);
+}
+
+.pause-banner-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
 }
 
 :root[data-titlebar=custom] main {
@@ -320,10 +392,21 @@ h2 {
   gap: 6px;
   white-space: nowrap;
   flex: none;
+  transition: background-color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), filter var(--dur-fast) var(--ease-std), transform 110ms var(--ease-out);
 }
 
 .btn:hover {
   filter: brightness(.97);
+}
+
+.btn:active {
+  transform: scale(.98);
+}
+
+.btn:disabled {
+  opacity: .55;
+  cursor: default;
+  transform: none;
 }
 
 .btn.pri {
@@ -347,11 +430,16 @@ h2 {
   place-items: center;
   cursor: pointer;
   flex: none;
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), transform 110ms var(--ease-out);
 }
 
 .ib:hover {
   background: var(--hover);
   color: var(--err);
+}
+
+.ib:active {
+  transform: scale(.93);
 }
 
 .ib.diag:hover {
@@ -366,6 +454,7 @@ h2 {
   background: var(--sub);
   padding: 0 12px;
   outline: 0;
+  transition: border-color var(--dur-fast) var(--ease-std), background-color var(--dur-fast) var(--ease-std);
 }
 
 .field:focus, select:focus {
@@ -392,6 +481,7 @@ h2 {
 .list {
   flex: 1;
   min-height: 0;
+  contain: layout style;
 }
 
 .row {
@@ -401,6 +491,17 @@ h2 {
   min-height: 48px;
   padding: 0 8px;
   border-radius: 8px;
+  transition: background-color var(--dur-fast) var(--ease-std), border-color var(--dur-fast) var(--ease-std), opacity var(--dur-fast) var(--ease-std), transform var(--dur-fast) var(--ease-out);
+}
+
+.row.row-new {
+  animation: rowIn 180ms var(--ease-out) both;
+}
+
+.row.removing {
+  opacity: 0;
+  transform: translateX(8px);
+  pointer-events: none;
 }
 
 .row:hover {
@@ -448,6 +549,10 @@ h2 {
   color: var(--err);
 }
 
+.nm small.st-paused {
+  color: var(--tx2);
+}
+
 .sec-head {
   display: flex;
   align-items: center;
@@ -468,6 +573,7 @@ h2 {
 
 .off .nm, .off .route {
   opacity: .45;
+  transition: opacity var(--dur-fast) var(--ease-std);
 }
 
 .route {
@@ -480,6 +586,7 @@ h2 {
   cursor: pointer;
   color: var(--tx2);
   flex: none;
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), filter var(--dur-fast) var(--ease-std), transform 110ms var(--ease-out);
 }
 
 .route.direct {
@@ -494,6 +601,10 @@ h2 {
   filter: brightness(.95);
 }
 
+.route:active {
+  transform: scale(.96);
+}
+
 .sw {
   width: 36px;
   height: 20px;
@@ -504,7 +615,7 @@ h2 {
   cursor: pointer;
   flex: none;
   padding: 0;
-  transition: .15s;
+  transition: background-color 170ms var(--ease-out), border-color 170ms var(--ease-out);
 }
 
 .sw::after {
@@ -516,7 +627,7 @@ h2 {
   height: 12px;
   border-radius: 50%;
   background: var(--tx2);
-  transition: .15s;
+  transition: transform 180ms var(--ease-out), background-color 170ms var(--ease-out);
 }
 
 .sw.on {
@@ -525,7 +636,7 @@ h2 {
 }
 
 .sw.on::after {
-  left: 19px;
+  transform: translateX(16px);
   background: var(--ac-tx);
 }
 
@@ -597,6 +708,7 @@ select {
   background: none;
   cursor: pointer;
   color: var(--tx2);
+  transition: background-color var(--dur-fast) var(--ease-std), color var(--dur-fast) var(--ease-std), box-shadow var(--dur-fast) var(--ease-std);
 }
 
 .seg button.on {
@@ -645,6 +757,10 @@ details {
   margin-top: 4px;
 }
 
+details[open] > *:not(summary) {
+  animation: detailsIn 190ms var(--ease-out) both;
+}
+
 summary {
   cursor: pointer;
   font-weight: 600;
@@ -669,6 +785,14 @@ dialog.md {
   flex-direction: column;
   padding: 22px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+}
+
+dialog.md[open] {
+  animation: modalIn var(--dur-modal) var(--ease-out) both;
+}
+
+dialog.md.closing {
+  animation: modalOut 150ms var(--ease-std) forwards;
 }
 
 dialog.md.wide {
@@ -781,6 +905,11 @@ dialog.md.wide {
 
 dialog.md::backdrop {
   background: rgba(0, 0, 0, .35);
+  animation: backdropIn 180ms ease-out both;
+}
+
+dialog.md.closing::backdrop {
+  animation: backdropOut 150ms ease-in forwards;
 }
 
 .md h3 {
@@ -872,6 +1001,70 @@ dialog.md::backdrop {
   max-width: 90vw;
   text-align: center;
   z-index: 20;
+  animation: toastIn 180ms var(--ease-out) both;
+}
+
+.toast.out {
+  animation: toastOut 160ms var(--ease-std) forwards;
+}
+
+@keyframes viewIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes rowIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes detailsIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes modalOut {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(6px) scale(.985); }
+}
+
+@keyframes backdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes backdropOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+@keyframes toastOut {
+  from { opacity: 1; transform: translate(-50%, 0); }
+  to { opacity: 0; transform: translate(-50%, 8px); }
+}
+
+:root.resizing *,
+:root.resizing *::before,
+:root.resizing *::after {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
 }
 
 :focus-visible {

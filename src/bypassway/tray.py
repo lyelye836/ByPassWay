@@ -81,6 +81,11 @@ def summarize_tray_state(state: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def format_tray_tooltip(state: dict[str, Any] | None) -> str:
+    data = state or {}
+    if data.get("paused"):
+        if data.get("pause_warning"):
+            return "BypassWay · пауза (не все маршруты удалены)"
+        return "BypassWay · на паузе"
     summary = summarize_tray_state(state)
     return f"BypassWay · сайтов: {summary['active_sites']}, прилож.: {summary['active_apps']}"
 
@@ -164,6 +169,13 @@ def _draw_action_icon(g: Any, kind: str, x: float, y: float, size: float, color:
             g.DrawEllipse(pen, x + 2.0 * u, y + 2.0 * u, 12.0 * u, 12.0 * u)
             g.DrawLine(pen, x + 2.0 * u, y + 8.0 * u, x + 14.0 * u, y + 8.0 * u)
             g.DrawEllipse(pen, x + 5.2 * u, y + 2.0 * u, 5.6 * u, 12.0 * u)
+        elif kind == "pause":
+            g.DrawLine(pen, x + 5.5 * u, y + 3.0 * u, x + 5.5 * u, y + 13.0 * u)
+            g.DrawLine(pen, x + 10.5 * u, y + 3.0 * u, x + 10.5 * u, y + 13.0 * u)
+        elif kind == "resume":
+            g.DrawLine(pen, x + 4.5 * u, y + 3.0 * u, x + 13.0 * u, y + 8.0 * u)
+            g.DrawLine(pen, x + 13.0 * u, y + 8.0 * u, x + 4.5 * u, y + 13.0 * u)
+            g.DrawLine(pen, x + 4.5 * u, y + 13.0 * u, x + 4.5 * u, y + 3.0 * u)
         elif kind == "exit":
             g.DrawLine(pen, x + 6.0 * u, y + 2.5 * u, x + 3.5 * u, y + 2.5 * u)
             g.DrawLine(pen, x + 3.5 * u, y + 2.5 * u, x + 3.5 * u, y + 13.5 * u)
@@ -183,6 +195,7 @@ class _TrayPopupController:
         *,
         get_state: Callable[[], dict[str, Any] | None],
         on_open: Callable[[], None],
+        on_toggle_pause: Callable[[], None],
         on_refresh_dns: Callable[[], None],
         on_quit: Callable[[], None],
     ) -> None:
@@ -190,6 +203,7 @@ class _TrayPopupController:
 
         self._get_state = get_state
         self._on_open = on_open
+        self._on_toggle_pause = on_toggle_pause
         self._on_refresh_dns = on_refresh_dns
         self._on_quit = on_quit
         self._hover_action: str | None = None
@@ -290,14 +304,17 @@ class _TrayPopupController:
         from System.Drawing import Size
 
         s = self._scale()
-        w = int(round(228 * s))
-        h = int(round(170 * s))
+        w = int(round(276 * s))
+        h = int(round(208 * s))
         self.form.ClientSize = Size(w, h)
 
     def _dispatch(self, action_id: str) -> None:
         if action_id == "open":
             self.hide()
             self._on_open()
+        elif action_id == "pause":
+            self._on_toggle_pause()
+            self.hide()
         elif action_id == "dns":
             self._on_refresh_dns()
             self.hide()
@@ -374,8 +391,13 @@ class _TrayPopupController:
 
             # Action buttons.
             y += 30.0 * s
+            cur_state = self._get_state() or {}
+            is_paused = bool(cur_state.get("paused", False))
+            pause_label = "Возобновить правила" if is_paused else "Пауза для всех сайтов и приложений"
+            pause_icon = "resume" if is_paused else "pause"
             actions = (
                 ("open", "open", "Открыть BypassWay", False),
+                ("pause", pause_icon, pause_label, False),
                 ("dns", "dns", "Обновить DNS", False),
                 ("sep", "", "", False),
                 ("quit", "exit", "Выйти", True),
@@ -481,6 +503,7 @@ class TrayController:
         main_window: Any,
         icon_path: Path | None,
         *,
+        on_toggle_pause: Callable[[], None] | None = None,
         on_refresh_dns: Callable[[], None] | None = None,
         on_quit: Callable[[], None] | None = None,
         on_restored: Callable[[], None] | None = None,
@@ -489,6 +512,7 @@ class TrayController:
     ) -> None:
         self._main = main_window
         self._icon_path = icon_path
+        self._on_toggle_pause = on_toggle_pause
         self._on_refresh_dns = on_refresh_dns
         self._on_quit = on_quit
         self._on_restored = on_restored
@@ -625,6 +649,7 @@ class TrayController:
         popup = _TrayPopupController(
             get_state=lambda: self._state,
             on_open=self.show_main,
+            on_toggle_pause=self._trigger_toggle_pause,
             on_refresh_dns=self._trigger_refresh_dns,
             on_quit=self._trigger_quit,
         )
@@ -638,6 +663,10 @@ class TrayController:
 
         self._popup = popup
         self._notify_icon = ni
+
+    def _trigger_toggle_pause(self) -> None:
+        if self._on_toggle_pause is not None and not self._disposed:
+            threading.Thread(target=self._on_toggle_pause, name="BypassWayTrayPause", daemon=True).start()
 
     def _trigger_refresh_dns(self) -> None:
         if self._on_refresh_dns is not None and not self._disposed:
