@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.3"
+  #define MyAppVersion "0.1.4"
 #endif
 #ifndef MyAppExeName
   #define MyAppExeName "BypassWay"
@@ -46,3 +46,4 @@ Name: "{autodesktop}\BypassWay"; Filename: "{app}\{#MyAppExeName}.exe"; Tasks: d
 
 [Run]
 Filename: "{app}\{#MyAppExeName}.exe"; Description: "{cm:LaunchProgram,BypassWay}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}.exe"; Flags: nowait postinstall skipifnotsilent

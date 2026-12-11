@@ -72,6 +72,7 @@ def default_state() -> dict:
         "close_action": "tray",
         "autostart": False,
         "paused": False,
+        "updates": {"auto_check": True, "auto_install": False},
         "logs": [],
     }
 
@@ -185,6 +186,19 @@ def _sanitize_state(raw: object, repairs: list[str] | None = None) -> dict:
             base["paused"] = raw["paused"]
         elif repairs is not None:
             repairs.append("paused: некорректное значение → false")
+
+    updates_raw = raw.get("updates")
+    if isinstance(updates_raw, dict):
+        if "auto_check" in updates_raw:
+            if isinstance(updates_raw.get("auto_check"), bool):
+                base["updates"]["auto_check"] = updates_raw["auto_check"]
+            elif repairs is not None:
+                repairs.append("updates.auto_check: некорректное значение → true")
+        if "auto_install" in updates_raw:
+            if isinstance(updates_raw.get("auto_install"), bool):
+                base["updates"]["auto_install"] = updates_raw["auto_install"]
+            elif repairs is not None:
+                repairs.append("updates.auto_install: некорректное значение → false")
 
     dns_raw = raw.get("dns")
     if isinstance(dns_raw, dict):
@@ -546,6 +560,17 @@ class ConfigStore:
         flag = _require_bool(enabled, name="paused")
         with self._lock:
             self._state["paused"] = flag
+            self._save()
+            return self.snapshot()
+
+    def set_update_settings(self, auto_check: bool, auto_install: bool) -> dict:
+        check_flag = _require_bool(auto_check, name="auto_check")
+        install_flag = _require_bool(auto_install, name="auto_install")
+        with self._lock:
+            self._state["updates"] = {
+                "auto_check": check_flag,
+                "auto_install": install_flag,
+            }
             self._save()
             return self.snapshot()
 

@@ -21,6 +21,7 @@ from bypassway.packet_engine import PacketEngine
 from bypassway.routes import DnsRefreshWorker, NetworkMonitor, RouteManager
 from bypassway.system import SingleInstanceGuard, is_admin, relaunch_as_admin
 from bypassway.tray import TrayController
+from bypassway.updater import UpdateCheckerWorker
 
 
 _DWMWA_USE_IMMERSIVE_DARK_MODE = 20
@@ -159,14 +160,21 @@ def run(
     packet_engine = PacketEngine(store)
     dns_worker = DnsRefreshWorker(store, routes)
     net_monitor = NetworkMonitor(routes.refresh_snapshot)
+    bridge_holder: list[Bridge] = []
+    update_worker = UpdateCheckerWorker(
+        lambda: bool(store.snapshot().get("updates", {}).get("auto_check", True)),
+        lambda: bridge_holder[0].check_updates(background=True) if bridge_holder else None,
+    )
     bridge = Bridge(
         store,
         routes=routes,
         dns_worker=dns_worker,
         packet_engine=packet_engine,
         net_monitor=net_monitor,
+        update_worker=update_worker,
         titlebar_mode=mode,
     )
+    bridge_holder.append(bridge)
 
     theme = store.snapshot()["theme"]
     bg_color = "#1f2023" if theme == "dark" else "#f3f4f6"
@@ -321,6 +329,27 @@ def run(
         else:
             _finish_quit()
 
+    def apply_update(launch_fn: Callable[[], None]) -> None:
+        nonlocal force_quit, shutting_down
+        with quit_lock:
+            if shutting_down:
+                return
+            shutting_down = True
+            force_quit = True
+        if tray is not None:
+            tray.hide_popup()
+            tray.hide_main()
+        bridge.shutdown()
+        if tray is not None:
+            tray.dispose()
+        if guard is not None:
+            guard.release()
+        launch_fn()
+        try:
+            main_window.destroy()
+        except Exception:
+            pass
+
     def relaunch_elevated() -> bool:
         if guard is not None:
             guard.release()
@@ -356,6 +385,7 @@ def run(
             on_relaunch_admin=relaunch_elevated,
             on_state_changed=on_state_changed,
             on_window_action=handle_window_action,
+            on_apply_update=apply_update,
         )
     else:
         bridge.attach_callbacks(
@@ -363,6 +393,7 @@ def run(
             on_relaunch_admin=relaunch_elevated,
             on_state_changed=on_state_changed,
             on_window_action=handle_window_action,
+            on_apply_update=apply_update,
         )
 
     def on_main_closing() -> bool | None:
@@ -442,6 +473,7 @@ def run(
             ).start()
             dns_worker.start()
             net_monitor.start()
+            update_worker.start()
         if on_ready is not None and not shutting_down:
             on_ready(win)
 

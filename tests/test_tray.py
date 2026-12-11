@@ -68,6 +68,9 @@ def test_tray_tooltip_reflects_paused_and_warning_state() -> None:
     assert format_tray_tooltip({"paused": True, "pause_warning": "Остался 1 маршрут"}) == (
         "BypassWay · пауза (не все маршруты удалены)"
     )
+    assert format_tray_tooltip({"update": {"state": "available", "latest_version": "0.1.4"}}) == (
+        "BypassWay · доступно v0.1.4"
+    )
 
 
 def test_summarize_tray_state_and_tooltip() -> None:
@@ -136,5 +139,8 @@ def test_tray_tooltip_reflects_paused_and_warning_state() -> None:
     )
     assert format_tray_tooltip({"paused": True, "pause_warning": "Остался 1 маршрут"}) == (
         "BypassWay · пауза (не все маршруты удалены)"
+    )
+    assert format_tray_tooltip({"update": {"state": "available", "latest_version": "0.1.4"}}) == (
+        "BypassWay · доступно v0.1.4"
     )
 

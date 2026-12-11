@@ -69,6 +69,23 @@ jobs:
             $lines,
             [System.Text.UTF8Encoding]::new($false)
           )
+          $initText = Get-Content -LiteralPath 'src/bypassway/__init__.py' -Raw -Encoding UTF8
+          $ver = if ($initText -match '__version__\s*=\s*"([^"]+)"') { $Matches[1] } else { '' }
+          $assets = @{}
+          foreach ($item in $files) {
+            $assets[$item.Name] = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $meta = [ordered]@{
+            version = $ver
+            tag = "v$ver"
+            published_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            assets = $assets
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) 'dist/update.json'),
+            $meta,
+            [System.Text.UTF8Encoding]::new($false)
+          )
 
       - name: Generate build provenance attestation
         uses: actions/attest-build-provenance@v2
@@ -86,4 +103,5 @@ jobs:
             dist/*-windows-portable.zip
             dist/*-windows-single-file.zip
             dist/SHA256SUMS.txt
+            dist/update.json
           generate_release_notes: true

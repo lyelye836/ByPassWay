@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from typing import Any, Callable
+import webbrowser
 
 from bypassway import __version__
 from bypassway.config import RECOMMENDED_SITES, ConfigStore, normalize_domain
@@ -15,6 +16,16 @@ from bypassway.packet_engine import PacketEngine
 from bypassway.processes import RunningProgram, list_running_programs
 from bypassway.routes import DnsRefreshWorker, NetworkMonitor, RouteManager
 from bypassway.system import is_admin, is_autostart_enabled, set_autostart
+from bypassway.updater import (
+    RELEASES_LATEST_URL,
+    UpdateCheckerWorker,
+    UpdateInfo,
+    check_for_update,
+    detect_install_mode,
+    download_and_verify,
+    launch_update,
+    validate_update_url,
+)
 
 
 class Bridge:
@@ -27,6 +38,10 @@ class Bridge:
         dns_worker: DnsRefreshWorker | None = None,
         packet_engine: PacketEngine | None = None,
         net_monitor: NetworkMonitor | None = None,
+        update_worker: UpdateCheckerWorker | None = None,
+        update_checker: Callable[[str], UpdateInfo] | None = None,
+        update_downloader: Callable[..., Path] | None = None,
+        update_launcher: Callable[..., None] | None = None,
         process_lister: Callable[[], list[RunningProgram]] | None = None,
         autostart_setter: Callable[[bool], None] | None = None,
         autostart_checker: Callable[[], bool] | None = None,
@@ -39,6 +54,10 @@ class Bridge:
         self._dns_worker = dns_worker
         self._packet_engine = packet_engine or PacketEngine(store)
         self._net_monitor = net_monitor
+        self._update_worker = update_worker
+        self._update_checker = update_checker or check_for_update
+        self._update_downloader = update_downloader or download_and_verify
+        self._update_launcher = update_launcher or launch_update
         self._process_lister = process_lister or list_running_programs
         self._autostart_setter = autostart_setter or set_autostart
         self._autostart_checker = autostart_checker or is_autostart_enabled
@@ -60,9 +79,22 @@ class Bridge:
         self._on_relaunch_admin: Callable[[], bool] | None = None
         self._on_state_changed: Callable[[dict[str, Any]], None] | None = None
         self._on_window_action: Callable[[str, int | None], dict[str, Any]] | None = None
+        self._on_apply_update: Callable[[Callable[[], None]], None] | None = None
         self._shutdown_lock = threading.Lock()
         self._shut_down = False
         self._pause_warning: str | None = None
+        self._update_lock = threading.Lock()
+        self._update_info: UpdateInfo | None = None
+        self._update_state: dict[str, Any] = {
+            "state": "idle",
+            "latest_version": None,
+            "progress": 0,
+            "notes": "",
+            "release_url": RELEASES_LATEST_URL,
+            "error": None,
+            "can_auto_install": False,
+            "install_mode": detect_install_mode(),
+        }
         self._autostart_cache: tuple[float, bool] | None = None
         self._autostart_cache_lock = threading.Lock()
         self._autostart_cache_ttl = 15.0
@@ -80,6 +112,7 @@ class Bridge:
         on_relaunch_admin: Callable[[], bool] | None = None,
         on_state_changed: Callable[[dict[str, Any]], None] | None = None,
         on_window_action: Callable[[str, int | None], dict[str, Any]] | None = None,
+        on_apply_update: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
         self._on_show_main = on_show_main
         self._on_hide_main = on_hide_main
@@ -88,6 +121,11 @@ class Bridge:
         self._on_relaunch_admin = on_relaunch_admin
         self._on_state_changed = on_state_changed
         self._on_window_action = on_window_action
+        self._on_apply_update = on_apply_update
+
+    def _update_snapshot(self) -> dict[str, Any]:
+        with self._update_lock:
+            return dict(self._update_state)
 
     def _state_payload(self, *, refresh_network: bool = False) -> dict[str, Any]:
         state = self._store.snapshot()
@@ -116,6 +154,7 @@ class Bridge:
         state["titlebar_mode"] = self._titlebar_mode
         state["packet_stats"] = self._packet_engine.packet_stats()
         state["pause_warning"] = self._pause_warning
+        state["update"] = self._update_snapshot()
         state["data_dir"] = str(self._store.data_dir)
         state["recommended"] = RECOMMENDED_SITES
         owned_all = self._routes.owned_ips() | self._packet_engine.owned_app_ips()
@@ -532,6 +571,147 @@ class Bridge:
         # If paused with partial cleanup warning, let user either resume or retry; toggle flips state.
         return self.set_paused(not paused_now)
 
+    def set_update_settings(self, auto_check: bool, auto_install: bool) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._store.set_update_settings(auto_check, auto_install)
+            return {"state": self._state_payload(refresh_network=False)}
+
+        return self._handle(action, notify=True)
+
+    def check_updates(self, *, background: bool = False) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            with self._update_lock:
+                if self._update_state["state"] in {"downloading", "installing"}:
+                    return {"state": self._state_payload(refresh_network=False), "update": dict(self._update_state)}
+                self._update_state["state"] = "checking"
+                self._update_state["error"] = None
+            if not background:
+                self._emit_state_changed(self._state_payload(refresh_network=False))
+
+            try:
+                info = self._update_checker(__version__)
+            except Exception as exc:
+                err_text = str(exc) or "Не удалось проверить обновления"
+                with self._update_lock:
+                    self._update_state["state"] = "error" if not background else "idle"
+                    self._update_state["error"] = err_text if not background else None
+                if not background:
+                    self._store.append_log("warn", f"Проверка обновлений: {err_text}")
+                return {
+                    "state": self._state_payload(refresh_network=False),
+                    "update": self._update_snapshot(),
+                    "message": err_text,
+                }
+
+            with self._update_lock:
+                self._update_info = info if info.available else None
+                self._update_state = {
+                    "state": "available" if info.available else "up_to_date",
+                    "latest_version": info.latest_version,
+                    "progress": 0,
+                    "notes": info.notes,
+                    "release_url": info.release_url,
+                    "error": None,
+                    "can_auto_install": info.can_auto_install,
+                    "install_mode": info.install_mode,
+                }
+                snapshot_upd = dict(self._update_state)
+
+            if info.available:
+                self._store.append_log("action", f"Доступно обновление BypassWay v{info.latest_version}")
+                auto_install = bool(self._store.snapshot().get("updates", {}).get("auto_install", False))
+                if background and auto_install and info.can_auto_install and not self._shut_down:
+                    self.install_update()
+            return {
+                "state": self._state_payload(refresh_network=False),
+                "update": snapshot_upd,
+                "message": (
+                    f"Доступна версия {info.latest_version}"
+                    if info.available
+                    else f"Установлена актуальная версия ({info.current_version})"
+                ),
+            }
+
+        return self._handle(action, notify=True)
+
+    def install_update(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            with self._update_lock:
+                info = self._update_info
+                cur_state = self._update_state["state"]
+                if cur_state in {"downloading", "installing"}:
+                    return {
+                        "state": self._state_payload(refresh_network=False),
+                        "message": "Загрузка обновления уже выполняется",
+                    }
+                if info is None or not info.available:
+                    raise ValueError("Нет доступного обновления для установки")
+                if not info.can_auto_install:
+                    url = validate_update_url(info.release_url)
+                    webbrowser.open(url)
+                    return {
+                        "state": self._state_payload(refresh_network=False),
+                        "opened_browser": True,
+                        "message": "Открыта страница релиза на GitHub",
+                    }
+                self._update_state["state"] = "downloading"
+                self._update_state["progress"] = 0
+                self._update_state["error"] = None
+
+            self._emit_state_changed(self._state_payload(refresh_network=False))
+
+            def _worker() -> None:
+                try:
+                    def on_progress(pct: int) -> None:
+                        with self._update_lock:
+                            self._update_state["progress"] = pct
+                        self._emit_state_changed(self._state_payload(refresh_network=False))
+
+                    artifact = self._update_downloader(
+                        info,
+                        progress_cb=on_progress,
+                        data_dir=self._store.data_dir,
+                    )
+                    if self._shut_down:
+                        return
+                    with self._update_lock:
+                        self._update_state["state"] = "installing"
+                        self._update_state["progress"] = 100
+                    self._store.append_log("action", f"Установка обновления BypassWay v{info.latest_version}")
+                    self._emit_state_changed(self._state_payload(refresh_network=False))
+
+                    def _run_installer() -> None:
+                        self._update_launcher(artifact, info.install_mode)
+
+                    if self._on_apply_update is not None:
+                        self._on_apply_update(_run_installer)
+                    else:
+                        self.shutdown()
+                        _run_installer()
+                except Exception as exc:
+                    err_text = str(exc) or "Ошибка установки обновления"
+                    with self._update_lock:
+                        self._update_state["state"] = "error"
+                        self._update_state["error"] = err_text
+                    self._store.append_log("error", f"Обновление: {err_text}")
+                    self._emit_state_changed(self._state_payload(refresh_network=False))
+
+            threading.Thread(target=_worker, name="BypassWayUpdateInstall", daemon=True).start()
+            return {
+                "state": self._state_payload(refresh_network=False),
+                "message": f"Загрузка BypassWay v{info.latest_version}…",
+            }
+
+        return self._handle(action, notify=True)
+
+    def open_release_page(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            url = str(self._update_snapshot().get("release_url") or RELEASES_LATEST_URL)
+            webbrowser.open(validate_update_url(url))
+            return {}
+
+        return self._handle(action)
+
     def set_close_action(self, action_name: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_close_action(action_name)
@@ -623,6 +803,8 @@ class Bridge:
             if self._shut_down:
                 return
             self._shut_down = True
+        if self._update_worker is not None:
+            self._update_worker.stop()
         if self._net_monitor is not None:
             self._net_monitor.stop()
         if self._dns_worker is not None:

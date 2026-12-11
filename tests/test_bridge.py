@@ -538,6 +538,84 @@ def test_bridge_pause_partial_cleanup_reports_warning_and_allows_retry(tmp_path:
     bridge.shutdown()
 
 
+def test_bridge_update_check_settings_and_auto_install(tmp_path: Path) -> None:
+    import time
+    from bypassway.updater import UpdateInfo
+
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=(),
+        vpn_status="Не обнаружен",
+        routes=(),
+    )
+    routes = RouteManager(store, backend=_FakeRouteBackend(snap), resolver=lambda _d: ["93.184.216.34"])
+    engine = PacketEngine(store, divert_factory=lambda *a, **kw: _FakeDivert(), conn_provider=lambda kind="inet": [])
+    sample_info = UpdateInfo(
+        current_version="0.1.3",
+        latest_version="0.1.4",
+        tag="v0.1.4",
+        available=True,
+        install_mode="installed",
+        release_url="https://github.com/lyelye836/ByPassWay/releases/tag/v0.1.4",
+        asset_name="BypassWay-v0.1.4-windows-setup.exe",
+        asset_url="https://github.com/lyelye836/ByPassWay/releases/download/v0.1.4/BypassWay-v0.1.4-windows-setup.exe",
+        asset_sha256="a" * 64,
+        can_auto_install=True,
+    )
+    applied = threading.Event()
+    launched: list[tuple[Path, str]] = []
+
+    def fake_download(info, *, progress_cb=None, data_dir=None):
+        if progress_cb:
+            progress_cb(50)
+            progress_cb(100)
+        p = tmp_path / "setup.exe"
+        p.write_bytes(b"MZ")
+        return p
+
+    def fake_launch(path, mode):
+        launched.append((path, mode))
+        applied.set()
+
+    bridge = Bridge(
+        store,
+        routes=routes,
+        packet_engine=engine,
+        autostart_checker=lambda: False,
+        update_checker=lambda _cur: sample_info,
+        update_downloader=fake_download,
+        update_launcher=fake_launch,
+    )
+    bridge.attach_callbacks(on_apply_update=lambda fn: fn())
+
+    # Update settings validation & roundtrip.
+    bad = bridge.set_update_settings("yes", False)  # type: ignore[arg-type]
+    assert bad["ok"] is False
+    ok_cfg = bridge.set_update_settings(True, False)
+    assert ok_cfg["ok"] is True
+    assert ok_cfg["state"]["updates"] == {"auto_check": True, "auto_install": False}
+
+    # Manual check discovers v0.1.4 without auto-installing.
+    chk = bridge.check_updates()
+    assert chk["ok"] is True
+    assert chk["state"]["update"]["state"] == "available"
+    assert chk["state"]["update"]["latest_version"] == "0.1.4"
+    assert not applied.is_set()
+
+    # Manual install downloads, verifies, and triggers launcher.
+    inst = bridge.install_update()
+    assert inst["ok"] is True
+    assert applied.wait(timeout=2.0)
+    assert launched and launched[0][1] == "installed"
+    bridge.shutdown()
+
+
 def test_bridge_restart_in_paused_state_creates_no_routes_or_handles(tmp_path: Path) -> None:
     exe = tmp_path / "game.exe"
     exe.write_bytes(b"MZ")

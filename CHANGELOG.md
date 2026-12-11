@@ -2,6 +2,11 @@
 
 ## Русский
 
+### 0.1.4 — 2026-12-11
+
+- Добавлено встроенное самообновление через GitHub Releases без зависимости от `api.github.com` и без лимитов запросов под VPN: автоматическая и ручная проверка новых версий, компактная кнопка-чип `↓ vX.Y.Z` в заголовке окна, раздел «Обновления» в Параметрах (включая опциональную автоустановку) и индикация в tooltip трея.
+- Обеспечена безопасность и поддержка всех форматов сборки при обновлении: строгий allowlist HTTPS-хостов GitHub, обязательная проверка контрольной суммы `SHA-256` по `SHA256SUMS.txt` (fail-closed), защищённый staging-каталог для elevated-процесса, тихое обновление через `Setup.exe` и автозамена файлов для `portable` и `single-file` сборок с автоматическим перезапуском.
+
 ### 0.1.3 — 2026-12-10
 
 - Добавлена глобальная пауза всех правил («Пауза для всех сайтов и приложений» / «Возобновить правила») в системном трее и интерфейсе с сохранением пользовательских правил, отображением частичного отказа очистки и блокировкой фонового создания маршрутов во время паузы.
@@ -34,6 +39,11 @@
 ---
 
 ## English
+
+### 0.1.4 — 2026-12-11
+
+- Added built-in self-update powered by GitHub Releases without relying on rate-limited `api.github.com` (works reliably behind shared VPN IPs): automatic and manual update checks, a compact `↓ vX.Y.Z` chip in the window titlebar, an "Updates" section in Settings (with optional auto-install), and tray tooltip notification.
+- Hardened update security across all distribution formats: strict GitHub HTTPS host allowlist, mandatory `SHA-256` verification against `SHA256SUMS.txt` (fail-closed), admin-ACL staging directory when elevated, silent `Setup.exe` upgrades, and automated file replacement with restart for `portable` and `single-file` builds.
 
 ### 0.1.3 — 2026-12-10
 

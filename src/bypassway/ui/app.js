@@ -11,6 +11,7 @@ const ICONS = {
   diag: '<path d="M2 8h3l2-4.5 2.5 9L11.5 8H14"/>',
   pause: '<path d="M5.5 3.5v9M10.5 3.5v9"/>',
   play: '<path d="M5 3.5l7.5 4.5L5 12.5z"/>',
+  update: '<path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13h10"/>',
   winMin: '<path d="M3 8h10"/>',
   winMax: '<rect x="3" y="3" width="10" height="10" rx="1"/>',
   winRestore: '<rect x="3" y="5" width="8" height="8" rx="1"/><path d="M5.5 5V3.5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H11"/>',
@@ -33,11 +34,14 @@ const ui = {
   query: "",
   logTab: "action",
   diagDomain: "",
+  _chipShown: false,
   state: {
-    version: "0.1.3",
+    version: "0.1.4",
     theme: "light",
     paused: false,
     pause_warning: null,
+    updates: { auto_check: true, auto_install: false },
+    update: { state: "idle", latest_version: null, progress: 0, notes: "", release_url: "", error: null, can_auto_install: false },
     sites: [],
     apps: [],
     dns: { enabled: true, interval_minutes: 5 },
@@ -82,6 +86,48 @@ async function callApi(method, ...args) {
   return res;
 }
 
+function updateChipProps() {
+  const upd = ui.state.update || {};
+  const show = upd.state === "available" || upd.state === "downloading" || upd.state === "installing";
+  if (!show) return null;
+  const ver = upd.latest_version ? `v${upd.latest_version}` : "";
+  const isBusy = upd.state === "downloading" || upd.state === "installing";
+  const label =
+    upd.state === "downloading"
+      ? `${upd.progress || 0}%`
+      : upd.state === "installing"
+        ? "Установка…"
+        : ver || "Обновить";
+  const fullTitle =
+    upd.state === "downloading"
+      ? `Загрузка BypassWay ${ver}: ${upd.progress || 0}%`
+      : upd.state === "installing"
+        ? `Установка BypassWay ${ver}…`
+        : upd.can_auto_install
+          ? `Доступна версия ${ver} — нажмите, чтобы обновить`
+          : `Доступна версия ${ver} — открыть страницу релиза`;
+  return { show: true, isBusy, label, fullTitle };
+}
+
+function syncUpdateChip(btn) {
+  if (!btn) return;
+  const props = updateChipProps();
+  if (!props) {
+    btn.hidden = true;
+    btn.classList.remove("chip-enter");
+    ui._chipShown = false;
+    return;
+  }
+  const firstReveal = !ui._chipShown;
+  ui._chipShown = true;
+  btn.hidden = false;
+  if (firstReveal) btn.classList.add("chip-enter");
+  btn.disabled = props.isBusy;
+  btn.title = props.fullTitle;
+  btn.setAttribute("aria-label", props.fullTitle);
+  btn.innerHTML = `${ic("update")}<span>${esc(props.label)}</span>`;
+}
+
 function renderTitlebar() {
   const tb = $("#titlebar");
   const edges = $("#resizeEdges");
@@ -89,6 +135,8 @@ function renderTitlebar() {
   if (tb) tb.hidden = !isCustom;
   if (edges) edges.hidden = !isCustom;
   if (!isCustom) return;
+
+  syncUpdateChip($("#tbUpdateBtn"));
 
   const isMax = document.documentElement.dataset.maximized === "true";
   const minBtn = $('[data-win="min"]');
@@ -141,6 +189,25 @@ const routeBtn = (route, attrs) =>
 
 function renderSidebar() {
   $("#logo").innerHTML = LOGO_SVG;
+  // In native titlebar mode (#titlebar hidden), keep the compact update chip accessible in the brand row.
+  const brand = $(".brand");
+  if (brand) {
+    let nativeChip = $("#nativeUpdateBtn");
+    if (ui.state.titlebar_mode !== "custom") {
+      if (!nativeChip) {
+        nativeChip = document.createElement("button");
+        nativeChip.type = "button";
+        nativeChip.id = "nativeUpdateBtn";
+        nativeChip.className = "tb-update";
+        nativeChip.hidden = true;
+        brand.appendChild(nativeChip);
+      }
+      syncUpdateChip(nativeChip);
+    } else if (nativeChip) {
+      nativeChip.remove();
+    }
+  }
+
   const navItems = [
     ["sites", "globe", "Сайты"],
     ["apps", "app", "Приложения"],
@@ -320,6 +387,36 @@ function renderSettingsView() {
       .map(([k, t]) => `<button type="button" class="${s.close_action === k ? "on" : ""}" data-close="${k}">${t}</button>`)
       .join("")}</span></div>` +
     `<div class="kv"><span>Запускать вместе с Windows</span>${sw(s.autostart, 'data-opt="autostart"', "Запускать вместе с Windows")}</div></div>` +
+    `<div class="sec"><h2>Обновления</h2>` +
+    `<div class="kv"><span>Проверять обновления автоматически</span>${sw((s.updates || {}).auto_check !== false, 'data-opt="updCheck"', "Проверять обновления автоматически")}</div>` +
+    `<div class="kv"><span>Устанавливать обновления автоматически</span>${sw(Boolean((s.updates || {}).auto_install), 'data-opt="updInstall"', "Устанавливать обновления автоматически")}</div>` +
+    (() => {
+      const upd = s.update || {};
+      const statusText =
+        upd.state === "checking"
+          ? "Проверяю GitHub Releases…"
+          : upd.state === "available"
+            ? `Доступна версия v${upd.latest_version}`
+            : upd.state === "downloading"
+              ? `Загрузка: ${upd.progress || 0}%`
+              : upd.state === "installing"
+                ? "Установка обновления…"
+                : upd.state === "up_to_date"
+                  ? `Актуальная версия (${s.version || "0.1.4"})`
+                  : upd.state === "error"
+                    ? `Ошибка: ${upd.error || "не удалось проверить"}`
+                    : `Текущая версия: ${s.version || "0.1.4"}`;
+      const actionBtn =
+        upd.state === "available"
+          ? `<button class="btn pri sm" type="button" data-act="installUpdate">${upd.can_auto_install ? `Обновить до v${esc(upd.latest_version)}` : "Открыть релиз"}</button>`
+          : `<button class="btn sm" type="button" data-act="checkUpdates" ${upd.state === "checking" || upd.state === "downloading" || upd.state === "installing" ? "disabled" : ""}>Проверить сейчас</button>`;
+      const progBar =
+        upd.state === "downloading" || upd.state === "installing"
+          ? `<div class="update-prog"><i style="width:${Math.max(4, Math.min(100, Number(upd.progress) || 0))}%"></i></div>`
+          : "";
+      return `<div class="kv"><span>${esc(statusText)}</span><span>${actionBtn}</span></div>${progBar}`;
+    })() +
+    `</div>` +
     `<div class="sec"><h2>Журнал</h2>` +
     `<div class="tabs"><span class="seg">${logTabs
       .map(([k, t]) => `<button type="button" class="${ui.logTab === k ? "on" : ""}" data-log="${k}">${t}</button>`)
@@ -341,7 +438,7 @@ function renderSettingsView() {
     `<div class="sec"><details><summary>О программе</summary>` +
     [
       ["Программа", "BypassWay"],
-      ["Версия", s.version || "0.1.3"],
+      ["Версия", s.version || "0.1.4"],
       ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]
@@ -865,6 +962,26 @@ const ACTIONS = {
     }
   },
 
+  async checkUpdates() {
+    try {
+      const res = await callApi("check_updates");
+      render();
+      if (res && res.message) toast(res.message);
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  async installUpdate() {
+    try {
+      const res = await callApi("install_update");
+      render();
+      if (res && res.message) toast(res.message);
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
   async clearLogs() {
     try {
       await callApi("clear_logs", ui.logTab);
@@ -942,6 +1059,7 @@ document.addEventListener("click", async (e) => {
     await ACTIONS[d.act]();
     return;
   }
+  if (btn.id === "tbUpdateBtn" || btn.id === "nativeUpdateBtn") return ACTIONS.installUpdate();
   if (btn.id === "pauseBtn") return ACTIONS.togglePause();
   if (btn.id === "theme") return ACTIONS.toggleTheme();
   if (btn.id === "quit") return ACTIONS.quit();
@@ -1001,6 +1119,12 @@ document.addEventListener("click", async (e) => {
       await callApi("set_quic_fallback", !(ui.state.quic_fallback !== false));
     } else if (d.opt === "autostart") {
       await callApi("set_autostart", !ui.state.autostart);
+    } else if (d.opt === "updCheck") {
+      const u = ui.state.updates || { auto_check: true, auto_install: false };
+      await callApi("set_update_settings", !(u.auto_check !== false), Boolean(u.auto_install));
+    } else if (d.opt === "updInstall") {
+      const u = ui.state.updates || { auto_check: true, auto_install: false };
+      await callApi("set_update_settings", u.auto_check !== false, !Boolean(u.auto_install));
     } else if (d.close) {
       await callApi("set_close_action", d.close);
     } else if (d.log) {

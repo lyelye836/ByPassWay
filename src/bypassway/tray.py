@@ -86,6 +86,9 @@ def format_tray_tooltip(state: dict[str, Any] | None) -> str:
         if data.get("pause_warning"):
             return "BypassWay · пауза (не все маршруты удалены)"
         return "BypassWay · на паузе"
+    upd = data.get("update") or {}
+    if upd.get("state") == "available" and upd.get("latest_version"):
+        return f"BypassWay · доступно v{upd['latest_version']}"
     summary = summarize_tray_state(state)
     return f"BypassWay · сайтов: {summary['active_sites']}, прилож.: {summary['active_apps']}"
 

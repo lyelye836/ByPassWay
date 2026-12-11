@@ -135,6 +135,57 @@ svg {
   min-width: 0;
 }
 
+.tb-update[hidden] {
+  display: none;
+}
+
+.tb-update {
+  margin: auto 8px auto 0;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 11px;
+  border: 0;
+  background: var(--ac);
+  color: var(--ac-tx);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  flex: none;
+  white-space: nowrap;
+  transition: filter var(--dur-fast) var(--ease-std), transform 110ms var(--ease-out), opacity var(--dur-fast) var(--ease-std);
+}
+
+.tb-update.chip-enter {
+  animation: viewIn 180ms var(--ease-out) both;
+}
+
+.tb-update svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.7;
+}
+
+.tb-update:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.tb-update:active:not(:disabled) {
+  transform: scale(.96);
+}
+
+.tb-update:disabled {
+  opacity: .88;
+  cursor: default;
+}
+
+.brand .tb-update {
+  margin: 0 0 0 auto;
+}
+
 .tb-btns {
   display: flex;
   align-items: stretch;
@@ -352,6 +403,23 @@ main {
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+.update-prog {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+  margin-top: 6px;
+}
+
+.update-prog > i {
+  display: block;
+  height: 100%;
+  background: var(--ac);
+  border-radius: 999px;
+  transition: width 160ms var(--ease-out);
 }
 
 :root[data-titlebar=custom] main {
