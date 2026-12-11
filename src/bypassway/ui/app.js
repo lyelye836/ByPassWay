@@ -36,7 +36,7 @@ const ui = {
   diagDomain: "",
   _chipShown: false,
   state: {
-    version: "0.1.4",
+    version: "0.1.5",
     theme: "light",
     paused: false,
     pause_warning: null,
@@ -66,6 +66,8 @@ const $ = (sel) => document.querySelector(sel);
 const ic = (name) => `<svg viewBox="0 0 16 16">${ICONS[name]}</svg>`;
 const esc = (s) =>
   String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const REC_CHECK_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>';
+const siteIcon = (domain) => `icons/sites/${String(domain).replace(/\./g, "_")}.png`;
 
 function api() {
   return window.pywebview && window.pywebview.api;
@@ -402,10 +404,10 @@ function renderSettingsView() {
               : upd.state === "installing"
                 ? "Установка обновления…"
                 : upd.state === "up_to_date"
-                  ? `Актуальная версия (${s.version || "0.1.4"})`
+                  ? `Актуальная версия (${s.version || "0.1.5"})`
                   : upd.state === "error"
                     ? `Ошибка: ${upd.error || "не удалось проверить"}`
-                    : `Текущая версия: ${s.version || "0.1.4"}`;
+                    : `Текущая версия: ${s.version || "0.1.5"}`;
       const actionBtn =
         upd.state === "available"
           ? `<button class="btn pri sm" type="button" data-act="installUpdate">${upd.can_auto_install ? `Обновить до v${esc(upd.latest_version)}` : "Открыть релиз"}</button>`
@@ -438,7 +440,7 @@ function renderSettingsView() {
     `<div class="sec"><details><summary>О программе</summary>` +
     [
       ["Программа", "BypassWay"],
-      ["Версия", s.version || "0.1.4"],
+      ["Версия", s.version || "0.1.5"],
       ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]
@@ -461,7 +463,7 @@ function render({ animate = false } = {}) {
 
 let _modalCloseTimer = null;
 
-function openModal(title, subtitle, body, actions, { wide = false } = {}) {
+function openModal(title, subtitle, body, actions, { wide = false, rec = false, bodyClass = "" } = {}) {
   const dlg = $("#modal");
   if (_modalCloseTimer) {
     clearTimeout(_modalCloseTimer);
@@ -469,10 +471,11 @@ function openModal(title, subtitle, body, actions, { wide = false } = {}) {
   }
   dlg.classList.remove("closing");
   dlg.classList.toggle("wide", Boolean(wide));
+  dlg.classList.toggle("rec", Boolean(rec));
   dlg.innerHTML =
     `<h3 id="modalTitle">${esc(title)}</h3>` +
     (subtitle ? `<p class="s">${esc(subtitle)}</p>` : "") +
-    `<div class="body">${body}</div>` +
+    `<div class="body${bodyClass ? ` ${bodyClass}` : ""}">${body}</div>` +
     `<div class="acts">${actions}</div>`;
   dlg.setAttribute("aria-labelledby", "modalTitle");
   if (!dlg.open) dlg.showModal();
@@ -483,14 +486,14 @@ function openModal(title, subtitle, body, actions, { wide = false } = {}) {
 function closeModal({ immediate = false } = {}) {
   const dlg = $("#modal");
   if (!dlg.open) {
-    dlg.classList.remove("wide", "closing");
+    dlg.classList.remove("wide", "rec", "closing");
     dlg.removeAttribute("aria-labelledby");
     dlg.innerHTML = "";
     return;
   }
   if (immediate || prefersReducedMotion()) {
     dlg.close();
-    dlg.classList.remove("wide", "closing");
+    dlg.classList.remove("wide", "rec", "closing");
     dlg.removeAttribute("aria-labelledby");
     dlg.innerHTML = "";
     return;
@@ -500,7 +503,7 @@ function closeModal({ immediate = false } = {}) {
   _modalCloseTimer = setTimeout(() => {
     _modalCloseTimer = null;
     if (dlg.open) dlg.close();
-    dlg.classList.remove("wide", "closing");
+    dlg.classList.remove("wide", "rec", "closing");
     dlg.removeAttribute("aria-labelledby");
     dlg.innerHTML = "";
   }, 150);
@@ -512,6 +515,50 @@ const routeSeg = () =>
 
 const selectedRoute = () => ($("#modal .seg .on") || { dataset: { v: "direct" } }).dataset.v;
 const CANCEL_BTN = '<button class="btn" type="button" data-act="close">Отмена</button>';
+
+function hydrateSiteIcons(root) {
+  if (!root) return;
+  root.querySelectorAll(".rec-logo img").forEach((img) => {
+    const drop = () => img.remove();
+    if (img.complete && img.naturalWidth === 0) drop();
+    else img.addEventListener("error", drop, { once: true });
+  });
+}
+
+function refreshProcessSelection() {
+  const count = document.querySelectorAll("#pl .proc-row input:checked").length;
+  const countEl = $("[data-proc-count]");
+  if (countEl) countEl.textContent = `Выбрано ${count}`;
+  const addCount = $("[data-proc-add]");
+  if (addCount) addCount.textContent = String(count);
+  const addBtn = $("[data-act=doProcs]");
+  if (addBtn) addBtn.disabled = count === 0;
+}
+
+function refreshRecommendedState() {
+  const modal = $("#modal");
+  if (!modal || !modal.classList.contains("rec")) return;
+  const boxes = [...modal.querySelectorAll(".rec-card input")];
+  const count = boxes.filter((box) => box.checked).length;
+  const countEl = $("#recCount");
+  if (countEl) countEl.textContent = String(count);
+  const addCount = $("#recAddCount");
+  if (addCount) addCount.textContent = String(count);
+  const addBtn = $("[data-act=recSel]");
+  if (addBtn) addBtn.disabled = count === 0;
+  const allBtn = modal.querySelector('[data-rec-action="all"]');
+  if (allBtn) allBtn.disabled = count === boxes.length;
+  const noneBtn = modal.querySelector('[data-rec-action="none"]');
+  if (noneBtn) noneBtn.disabled = count === 0;
+  modal.querySelectorAll(".rec-group").forEach((group) => {
+    const groupBoxes = [...group.querySelectorAll(".rec-card input")];
+    const selected = groupBoxes.filter((box) => box.checked).length;
+    const selectBtn = group.querySelector('[data-rec-cat-action="all"]');
+    const clearBtn = group.querySelector('[data-rec-cat-action="none"]');
+    if (selectBtn) selectBtn.disabled = selected === groupBoxes.length;
+    if (clearBtn) clearBtn.disabled = selected === 0;
+  });
+}
 
 const ACTIONS = {
   close: closeModal,
@@ -548,27 +595,65 @@ const ACTIONS = {
   rec() {
     const existing = new Set(ui.state.sites.map((s) => s.domain));
     const groups = (ui.state.recommended || [])
-      .map(
-        (g) =>
-          `<div><div class="grp">${esc(g.group)}</div>` +
-          g.domains
-            .map(
-              (d) =>
-                `<label class="chk"><input type="checkbox" checked value="${esc(d)}">${esc(d)}` +
-                `${existing.has(d) ? "<small>уже добавлен</small>" : ""}</label>`
-            )
-            .join("") +
-          "</div>"
-      )
+      .map((group) => {
+        const sites = Array.isArray(group.sites) ? group.sites : [];
+        const rows = sites
+          .map((site) => {
+            const domain = site.domain;
+            const name = site.name || domain;
+            const added = existing.has(domain);
+            return (
+              `<label class="rec-card">` +
+              `<span class="rec-logo"><span class="rec-logo-fallback" aria-hidden="true">${esc(name.slice(0, 1).toUpperCase())}</span>` +
+              `<img src="${esc(siteIcon(domain))}" alt="" width="20" height="20" loading="lazy" decoding="async"></span>` +
+              `<span class="rec-text"><span class="rec-name">${esc(name)}</span>` +
+              `<span class="rec-domain">${esc(domain)}${added ? " · уже добавлен" : ""}</span></span>` +
+              `<input class="rec-input" type="checkbox" value="${esc(domain)}" checked>` +
+              `<span class="rec-check" aria-hidden="true">${REC_CHECK_SVG}</span>` +
+              `</label>`
+            );
+          })
+          .join("");
+        return (
+          `<section class="rec-group" data-rec-group="${esc(group.group)}">` +
+          `<div class="rec-group-head">` +
+          `<span class="rec-group-name">${esc(group.group)}</span>` +
+          `<span class="rec-group-count">${sites.length}</span>` +
+          `<span class="rec-group-line" aria-hidden="true"></span>` +
+          `<span class="rec-group-actions">` +
+          `<button class="rec-link" type="button" data-rec-cat="${esc(group.group)}" data-rec-cat-action="all">Выбрать</button>` +
+          `<button class="rec-link" type="button" data-rec-cat="${esc(group.group)}" data-rec-cat-action="none">Снять</button>` +
+          `</span>` +
+          `</div>` +
+          `<div class="rec-grid">${rows}</div>` +
+          `</section>`
+        );
+      })
       .join("");
+    const total = (ui.state.recommended || []).reduce(
+      (sum, group) => sum + (Array.isArray(group.sites) ? group.sites.length : 0),
+      0
+    );
+    const body =
+      `<div class="rec-toolbar">` +
+      `<span class="rec-count">Выбрано <b id="recCount">0</b> из ${total}</span>` +
+      `<span class="rec-toolbar-actions">` +
+      `<button class="rec-link" type="button" data-rec-action="all">Выбрать все</button>` +
+      `<span class="rec-sep" aria-hidden="true"></span>` +
+      `<button class="rec-link" type="button" data-rec-action="none">Снять все</button>` +
+      `</span>` +
+      `</div>` +
+      `<div class="rec-list" id="recList">${groups}</div>`;
     openModal(
       "Рекомендуемые сайты",
-      "Популярные сервисы, которые можно добавить в обход VPN.",
-      groups,
+      "Популярные сервисы, которые лучше пускать напрямую",
+      body,
       CANCEL_BTN +
-        '<button class="btn" type="button" data-act="recSel">Добавить выбранные</button>' +
-        '<button class="btn pri" type="button" data-act="recAll">Добавить все</button>'
+        '<button class="btn pri" type="button" data-act="recSel">Добавить выбранные (<span id="recAddCount">0</span>)</button>',
+      { rec: true, bodyClass: "rec-body" }
     );
+    hydrateSiteIcons($("#modal"));
+    refreshRecommendedState();
   },
 
   async recSel() {
@@ -576,28 +661,11 @@ const ACTIONS = {
     if (btn && btn.disabled) return;
     if (btn) btn.disabled = true;
     try {
-      const list = [...document.querySelectorAll("#modal input:checked")].map((i) => i.value);
+      const list = [...document.querySelectorAll("#modal .rec-card input:checked")].map((i) => i.value);
       const res = await callApi("add_recommended_sites", list);
       closeModal({ immediate: true });
       render();
       toast(res.added ? `Добавлено сайтов: ${res.added}` : "Все выбранные уже добавлены");
-    } catch (e) {
-      toast(e.message);
-    } finally {
-      if (btn && btn.isConnected) btn.disabled = false;
-    }
-  },
-
-  async recAll() {
-    const btn = $("[data-act=recAll]");
-    if (btn && btn.disabled) return;
-    if (btn) btn.disabled = true;
-    try {
-      const all = (ui.state.recommended || []).flatMap((g) => g.domains);
-      const res = await callApi("add_recommended_sites", all);
-      closeModal({ immediate: true });
-      render();
-      toast(res.added ? `Добавлено сайтов: ${res.added}` : "Все сайты уже добавлены");
     } catch (e) {
       toast(e.message);
     } finally {
@@ -661,25 +729,38 @@ const ACTIONS = {
       const hasWindowed = list.some((p) => p.has_window);
       openModal(
         "Запущенные приложения",
-        "",
-        `<input id="pq" class="field" placeholder="Поиск по названию, окну или пути">` +
-          `<label class="chk"><input type="checkbox" id="showBg" ${hasWindowed ? "" : "checked"}>Показать фоновые процессы</label>` +
-          `<div id="pl">${list
+        "Выберите процессы, которые нужно добавить",
+        `<div class="proc-tools">` +
+          `<div class="search">${ic("search")}<input id="pq" class="field" placeholder="Поиск по названию, окну или пути"></div>` +
+          `<div class="proc-toggle"><span>Показать фоновые процессы</span>` +
+          `<button class="sw ${hasWindowed ? "" : "on"}" id="showBg" type="button" role="switch" aria-checked="${!hasWindowed}" aria-label="Показать фоновые процессы"></button></div>` +
+          `</div>` +
+          `<div class="proc-list" id="pl">${list
             .map((p) => {
               const title = p.window_title || p.executable;
               const count = p.pid_count > 1 ? ` (${p.pid_count})` : "";
               const searchKey = `${p.name} ${p.window_title || ""} ${p.executable} ${p.path}`;
               const hidden = hasWindowed && !p.has_window ? "hid" : "";
+              const added = existing.has(p.path.toLowerCase());
+              const icon = p.icon
+                ? `<img src="${esc(p.icon)}" alt="" width="22" height="22" loading="lazy" decoding="async">`
+                : ic("app");
               return (
-                `<label class="chk ${hidden}" data-p="${esc(searchKey)}" data-bg="${p.has_window ? "0" : "1"}">` +
-                `<input type="checkbox" value="${esc(p.path)}">` +
-                `<span class="proc-lb"><b>${esc(p.name + count)}</b><small title="${esc(p.path)}">${esc(title)}</small></span>` +
-                `${existing.has(p.path.toLowerCase()) ? "<small>уже добавлен</small>" : ""}</label>`
+                `<label class="proc-row ${hidden}" data-p="${esc(searchKey)}" data-bg="${p.has_window ? "0" : "1"}">` +
+                `<span class="proc-ic" aria-hidden="true">${icon}</span>` +
+                `<span class="proc-lb"><b>${esc(p.name + count)}</b><small title="${esc(p.path)}">${esc(title)}${added ? " · уже добавлен" : ""}</small></span>` +
+                `<input class="proc-input" type="checkbox" value="${esc(p.path)}">` +
+                `<span class="proc-check" aria-hidden="true">${REC_CHECK_SVG}</span>` +
+                `</label>`
               );
             })
             .join("")}</div>`,
-        CANCEL_BTN + '<button class="btn pri" type="button" data-act="doProcs">Добавить выбранные</button>'
+        `<span class="proc-count" data-proc-count>Выбрано 0</span>` +
+          CANCEL_BTN +
+          '<button class="btn pri" type="button" data-act="doProcs">Добавить выбранные (<span data-proc-add>0</span>)</button>',
+        { wide: true, bodyClass: "proc-body" }
       );
+      refreshProcessSelection();
     } catch (e) {
       toast(e.message);
     }
@@ -1055,12 +1136,37 @@ document.addEventListener("click", async (e) => {
     }
     return;
   }
+  if (d.recAction) {
+    const boxes = [...document.querySelectorAll("#modal .rec-card input")];
+    boxes.forEach((box) => {
+      box.checked = d.recAction === "all";
+    });
+    refreshRecommendedState();
+    return;
+  }
+  if (d.recCat !== undefined) {
+    const group = btn.closest(".rec-group");
+    if (group) {
+      const boxes = [...group.querySelectorAll(".rec-card input")];
+      boxes.forEach((box) => {
+        box.checked = d.recCatAction === "all";
+      });
+      refreshRecommendedState();
+    }
+    return;
+  }
   if (d.act && ACTIONS[d.act]) {
     await ACTIONS[d.act]();
     return;
   }
   if (btn.id === "tbUpdateBtn" || btn.id === "nativeUpdateBtn") return ACTIONS.installUpdate();
   if (btn.id === "pauseBtn") return ACTIONS.togglePause();
+  if (btn.id === "showBg") {
+    const on = btn.classList.toggle("on");
+    btn.setAttribute("aria-checked", String(on));
+    filterProcessModal();
+    return;
+  }
   if (btn.id === "theme") return ACTIONS.toggleTheme();
   if (btn.id === "quit") return ACTIONS.quit();
   if (d.win) {
@@ -1145,7 +1251,7 @@ function filterProcessModal() {
   const showBg = $("#showBg");
   if (!pq) return;
   const q = pq.value.trim().toLowerCase();
-  const includeBg = Boolean(showBg && showBg.checked);
+  const includeBg = Boolean(showBg && showBg.classList.contains("on"));
   document.querySelectorAll("#pl [data-p]").forEach((el) => {
     const isBg = el.dataset.bg === "1";
     const matchesQuery = !q || el.dataset.p.toLowerCase().includes(q);
@@ -1164,8 +1270,12 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("change", async (e) => {
-  if (e.target.id === "showBg") {
-    filterProcessModal();
+  if (e.target.matches(".rec-card input")) {
+    refreshRecommendedState();
+    return;
+  }
+  if (e.target.matches(".proc-row input")) {
+    refreshProcessSelection();
     return;
   }
   if (e.target.id === "diagSub" && ui.diagDomain) {
@@ -1213,7 +1323,7 @@ async function init() {
 }
 
 $("#modal").addEventListener("close", () => {
-  $("#modal").classList.remove("wide", "closing");
+  $("#modal").classList.remove("wide", "rec", "closing");
   $("#modal").innerHTML = "";
   render();
 });

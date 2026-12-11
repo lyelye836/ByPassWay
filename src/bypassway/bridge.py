@@ -9,9 +9,10 @@ from typing import Any, Callable
 import webbrowser
 
 from bypassway import __version__
-from bypassway.config import RECOMMENDED_SITES, ConfigStore, normalize_domain
+from bypassway.config import COMPANION_DOMAINS, RECOMMENDED_SITES, ConfigStore, normalize_domain
 from bypassway.diagnostics import diagnose_domain, find_external_host_routes
 from bypassway.discovery import DiscoveryResult, discover_related_domains
+from bypassway.icons import icon_data_url
 from bypassway.packet_engine import PacketEngine
 from bypassway.processes import RunningProgram, list_running_programs
 from bypassway.routes import DnsRefreshWorker, NetworkMonitor, RouteManager
@@ -26,6 +27,25 @@ from bypassway.updater import (
     launch_update,
     validate_update_url,
 )
+
+
+def _drop_covered_subdomains(domains: list[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in domains:
+        domain = normalize_domain(raw)
+        if domain in seen:
+            continue
+        seen.add(domain)
+        normalized.append(domain)
+    selected = set(normalized)
+    companions = {item for parent in selected for item in COMPANION_DOMAINS.get(parent, ())}
+    return [
+        domain
+        for domain in normalized
+        if domain not in companions
+        and not any(domain != parent and domain.endswith("." + parent) for parent in selected)
+    ]
 
 
 class Bridge:
@@ -349,7 +369,7 @@ class Bridge:
 
     def add_recommended_sites(self, domains: list[str]) -> dict[str, Any]:
         def action() -> dict[str, Any]:
-            _, added = self._store.add_sites(domains, "direct")
+            _, added = self._store.add_sites(_drop_covered_subdomains(domains), "direct")
             if added:
                 self._sync_sites_now(force_resolve=False)
             return {"state": self._state_payload(), "added": added}
@@ -467,6 +487,7 @@ class Bridge:
                         "window_title": p.window_title,
                         "pid_count": p.pid_count,
                         "has_window": p.has_window,
+                        "icon": icon_data_url(p.path),
                     }
                     for p in programs
                 ]

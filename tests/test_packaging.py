@@ -25,6 +25,7 @@ def test_required_ui_assets_and_licenses_exist() -> None:
     ui = _ui_dir()
     for name in ("index.html", "style.css", "app.js"):
         assert (ui / name).is_file()
+    assert (ui / "icons" / "sites" / "gosuslugi_ru.png").is_file()
 
     assert _icon_path() is not None
     assert (root / "assets" / "bypassway.png").is_file()

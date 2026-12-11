@@ -143,6 +143,19 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
     assert themed["state"]["theme"] == "dark"
 
 
+def test_bridge_recommended_batch_dedupes_subdomains(tmp_path: Path) -> None:
+    bridge = _make_bridge(tmp_path)
+
+    res = bridge.add_recommended_sites(["yandex.ru", "market.yandex.ru", "ozon.ru"])
+
+    assert res["ok"] is True
+    assert res["added"] == 2
+    domains = [site["domain"] for site in res["state"]["sites"]]
+    assert "yandex.ru" in domains
+    assert "ozon.ru" in domains
+    assert "market.yandex.ru" not in domains
+
+
 def test_bridge_app_lifecycle(tmp_path: Path) -> None:
     exe = tmp_path / "sample.exe"
     exe.write_bytes(b"MZ")
@@ -152,6 +165,7 @@ def test_bridge_app_lifecycle(tmp_path: Path) -> None:
     assert procs["ok"] is True
     assert procs["processes"][0]["executable"] == "sample.exe"
     assert procs["processes"][0]["pid_count"] == 2
+    assert "icon" in procs["processes"][0]
 
     res = bridge.add_app(str(exe), "direct")
     assert res["ok"] is True

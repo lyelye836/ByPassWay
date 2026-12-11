@@ -22,20 +22,131 @@ _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 RECOMMENDED_SITES: list[dict[str, object]] = [
     {
-        "group": "Государственные сервисы",
-        "domains": ["gosuslugi.ru", "nalog.gov.ru", "mos.ru", "kremlin.ru"],
+        "group": "Государство",
+        "sites": [
+            {"name": "Госуслуги", "domain": "gosuslugi.ru"},
+            {"name": "mos.ru", "domain": "mos.ru"},
+            {"name": "ФНС", "domain": "nalog.gov.ru"},
+            {"name": "ЕМИАС", "domain": "emias.info"},
+            {"name": "Почта России", "domain": "pochta.ru"},
+            {"name": "РЖД", "domain": "rzd.ru"},
+            {"name": "Кремль", "domain": "kremlin.ru"},
+            {"name": "Правовой портал", "domain": "pravo.gov.ru"},
+            {"name": "Портал НПА", "domain": "regulation.gov.ru"},
+        ],
     },
     {
-        "group": "Поисковые и почтовые",
-        "domains": ["yandex.ru", "ya.ru", "mail.ru"],
+        "group": "Банки и платежи",
+        "sites": [
+            {"name": "Сбер", "domain": "sberbank.ru"},
+            {"name": "Т-Банк", "domain": "tbank.ru"},
+            {"name": "ВТБ", "domain": "vtb.ru"},
+            {"name": "Альфа-Банк", "domain": "alfabank.ru"},
+            {"name": "Газпромбанк", "domain": "gazprombank.ru"},
+            {"name": "Райффайзен", "domain": "raiffeisen.ru"},
+            {"name": "ПСБ", "domain": "psbank.ru"},
+            {"name": "МИР", "domain": "mironline.ru"},
+        ],
     },
     {
-        "group": "Социальные сервисы",
-        "domains": ["vk.com", "ok.ru"],
+        "group": "Маркетплейсы",
+        "sites": [
+            {"name": "Ozon", "domain": "ozon.ru"},
+            {"name": "Wildberries", "domain": "wildberries.ru"},
+            {"name": "Авито", "domain": "avito.ru"},
+            {"name": "Яндекс Маркет", "domain": "market.yandex.ru"},
+            {"name": "МегаМаркет", "domain": "megamarket.ru"},
+            {"name": "Lamoda", "domain": "lamoda.ru"},
+            {"name": "DNS", "domain": "dns-shop.ru"},
+            {"name": "Детский мир", "domain": "detmir.ru"},
+            {"name": "Золотое яблоко", "domain": "goldapple.ru"},
+            {"name": "ВсеИнструменты", "domain": "vseinstrumenty.ru"},
+        ],
     },
     {
-        "group": "Магазины",
-        "domains": ["ozon.ru", "wildberries.ru"],
+        "group": "Доставка и продукты",
+        "sites": [
+            {"name": "Самокат", "domain": "samokat.ru"},
+            {"name": "Яндекс Лавка", "domain": "lavka.yandex.ru"},
+            {"name": "Пятёрочка", "domain": "5ka.ru"},
+            {"name": "Чижик", "domain": "chizhik.club"},
+            {"name": "Лента", "domain": "lenta.com"},
+            {"name": "Магнит", "domain": "magnit.ru"},
+            {"name": "Дикси", "domain": "dixy.ru"},
+            {"name": "ВкусВилл", "domain": "vkusvill.ru"},
+        ],
+    },
+    {
+        "group": "Кино, музыка, книги",
+        "sites": [
+            {"name": "Кинопоиск", "domain": "kinopoisk.ru"},
+            {"name": "Иви", "domain": "ivi.ru"},
+            {"name": "Okko", "domain": "okko.tv"},
+            {"name": "Wink", "domain": "wink.ru"},
+            {"name": "START", "domain": "start.ru"},
+            {"name": "Kion", "domain": "kion.ru"},
+            {"name": "Premier", "domain": "premier.one"},
+            {"name": "more.tv", "domain": "more.tv"},
+            {"name": "Литрес", "domain": "litres.ru"},
+        ],
+    },
+    {
+        "group": "Соцсети и сервисы",
+        "sites": [
+            {"name": "ВКонтакте", "domain": "vk.com"},
+            {"name": "Одноклассники", "domain": "ok.ru"},
+            {"name": "Mail.ru", "domain": "mail.ru"},
+            {"name": "MAX", "domain": "max.ru"},
+            {"name": "RuStore", "domain": "rustore.ru"},
+            {"name": "Rutube", "domain": "rutube.ru"},
+            {"name": "VK Видео", "domain": "vkvideo.ru"},
+            {"name": "Яндекс", "domain": "yandex.ru"},
+        ],
+    },
+    {
+        "group": "Связь",
+        "sites": [
+            {"name": "МТС", "domain": "mts.ru"},
+            {"name": "МегаФон", "domain": "megafon.ru"},
+            {"name": "Билайн", "domain": "beeline.ru"},
+            {"name": "Т2", "domain": "t2.ru"},
+            {"name": "Ростелеком", "domain": "rt.ru"},
+            {"name": "Yota", "domain": "yota.ru"},
+        ],
+    },
+    {
+        "group": "Транспорт и карты",
+        "sites": [
+            {"name": "Aviasales", "domain": "aviasales.ru"},
+            {"name": "Туту.ру", "domain": "tutu.ru"},
+            {"name": "2ГИС", "domain": "2gis.ru"},
+            {"name": "Парковки России", "domain": "parking.mos.ru"},
+            {"name": "S7", "domain": "s7.ru"},
+        ],
+    },
+    {
+        "group": "Работа и недвижимость",
+        "sites": [
+            {"name": "hh.ru", "domain": "hh.ru"},
+            {"name": "Циан", "domain": "cian.ru"},
+            {"name": "Домклик", "domain": "domclick.ru"},
+            {"name": "Авто.ру", "domain": "auto.ru"},
+            {"name": "Дром", "domain": "drom.ru"},
+        ],
+    },
+    {
+        "group": "Здоровье",
+        "sites": [
+            {"name": "МЕДСИ", "domain": "medsi.ru"},
+            {"name": "Семейный доктор", "domain": "fdoctor.ru"},
+        ],
+    },
+    {
+        "group": "Прочее",
+        "sites": [
+            {"name": "Гисметео", "domain": "gismeteo.ru"},
+            {"name": "Рамблер", "domain": "rambler.ru"},
+        ],
     },
 ]
 
@@ -43,15 +154,19 @@ RECOMMENDED_SITES: list[dict[str, object]] = [
 COMPANION_DOMAINS: dict[str, tuple[str, ...]] = {
     "2ip.ru": ("2ip.io",),
     "2ip.io": ("2ip.ru",),
-    "wildberries.ru": ("wb.ru", "wbbasket.ru", "wbstatic.net", "user-geo-data.wildberries.ru"),
+    "wildberries.ru": ("wb.ru", "wbbasket.ru", "wbstatic.net", "wbcdn.ru", "wbx.ru", "user-geo-data.wildberries.ru"),
     "lamoda.ru": ("lmcdn.ru",),
     "gosuslugi.ru": ("gu-st.ru", "esia.gosuslugi.ru"),
     "ozon.ru": ("ozone.ru", "ozonusercontent.com"),
-    "yandex.ru": ("yastatic.net", "yandex.net"),
+    "sberbank.ru": ("sbrf.ru", "sber.ru"),
+    "tbank.ru": ("tinkoff.ru",),
+    "yandex.ru": ("yastatic.net", "yandex.net", "ya.ru"),
     "ya.ru": ("yastatic.net", "yandex.net"),
     "vk.com": ("vk.ru", "userapi.com", "vkvideo.ru", "vkuser.net"),
     "ok.ru": ("mycdn.me",),
     "mail.ru": ("imgsmail.ru",),
+    "2gis.ru": ("2gis.com",),
+    "hh.ru": ("headhunter.ru",),
 }
 
 

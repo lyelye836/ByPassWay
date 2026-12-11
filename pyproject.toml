@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "bypassway"
-version = "0.1.4"
+version = "0.1.5"
 description = "Windows split-tunneling manager for websites and applications"
 readme = "README.md"
 license = "MIT"
@@ -47,7 +47,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-bypassway = ["ui/*"]
+bypassway = ["ui/*", "ui/icons/sites/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

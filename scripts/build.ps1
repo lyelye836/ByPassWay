@@ -8,6 +8,23 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $RepoRoot
 
+function Invoke-NativeBuild {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter(Mandatory = $true)][string]$FailureMessage
+    )
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $FilePath @Arguments
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($code -ne 0) { throw $FailureMessage }
+}
+
 $initText = Get-Content -LiteralPath 'src/bypassway/__init__.py' -Raw -Encoding UTF8
 if ($initText -match '__version__\s*=\s*"([^"]+)"') {
     $Version = $Matches[1]
@@ -105,8 +122,7 @@ $CommonArgs = @(
 if ($Target -in @('Portable', 'Installer', 'All')) {
     $PortableDist = Join-Path $DistRoot 'portable'
     $PortableWork = Join-Path $WorkRoot 'portable'
-    & $VenvPython @CommonArgs --onedir --distpath $PortableDist --workpath $PortableWork
-    if ($LASTEXITCODE -ne 0) { throw 'Portable build failed.' }
+    Invoke-NativeBuild -FilePath $VenvPython -FailureMessage 'Portable build failed.' -Arguments ($CommonArgs + @('--onedir', '--distpath', $PortableDist, '--workpath', $PortableWork))
 
     $AppDir = Join-Path $PortableDist 'BypassWay'
     foreach ($file in $NoticeFiles) {
@@ -123,8 +139,7 @@ if ($Target -in @('SingleFile', 'All')) {
     # Prefer Portable (--onedir) for production use to avoid kernel/AV locks during _MEI* cleanup.
     $SingleDist = Join-Path $DistRoot 'single'
     $SingleWork = Join-Path $WorkRoot "single_$ExeName"
-    & $VenvPython @CommonArgs --onefile --distpath $SingleDist --workpath $SingleWork
-    if ($LASTEXITCODE -ne 0) { throw 'Single-file build failed.' }
+    Invoke-NativeBuild -FilePath $VenvPython -FailureMessage 'Single-file build failed.' -Arguments ($CommonArgs + @('--onefile', '--distpath', $SingleDist, '--workpath', $SingleWork))
 
     $PackageDir = Join-Path $SingleDist "package_$ExeName"
     New-Item -ItemType Directory -Path $PackageDir -Force | Out-Null
@@ -158,8 +173,7 @@ if ($Target -in @('Installer', 'All')) {
         Write-Warning 'Inno Setup compiler (ISCC.exe) not found; skipping Installer build.'
     } else {
         $IssPath = Join-Path $RepoRoot 'scripts\installer.iss'
-        & $IsccCmd "/DMyAppVersion=$Version" "/DMyAppExeName=$ExeName" $IssPath
-        if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
+        Invoke-NativeBuild -FilePath $IsccCmd -FailureMessage 'Installer build failed.' -Arguments @("/DMyAppVersion=$Version", "/DMyAppExeName=$ExeName", $IssPath)
         Write-Host "Installer executable:   $DistRoot\$ExeName-v$Version-windows-setup.exe"
     }
 }

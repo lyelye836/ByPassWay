@@ -2,6 +2,15 @@
 
 ## Русский
 
+### 0.1.5 — 2026-12-11
+
+- Полностью переработано окно «Рекомендуемые сайты»: 72 популярных российских сервиса в 11 категориях, карточки с локальными логотипами, выбор всех сайтов и всей категории, снятие выбора, живой счётчик и компактные круглые чекбоксы.
+- В список добавлены Госуслуги, банки, маркетплейсы, доставка, кинотеатры, соцсети, операторы связи, транспорт, работа, здоровье и другие сервисы, которые часто не работают через зарубежный VPN.
+- Окно «Запущенные приложения» получило настоящие иконки из exe, поиск, переключатель фоновых процессов, счётчик выбранного и блокировку кнопки добавления при пустом выборе.
+- Нативные чекбоксы в модальных окнах заменены на кастомные круглые контролы в светлой и тёмной темах.
+- При добавлении рекомендуемых сайтов поддомены и companion-домены дедуплицируются, чтобы не создавать лишние правила.
+- Исправлена сборка `scripts/build.ps1`: INFO-вывод PyInstaller больше не воспринимается как ошибка PowerShell.
+
 ### 0.1.4 — 2026-12-11
 
 - Добавлено встроенное самообновление через GitHub Releases без зависимости от `api.github.com` и без лимитов запросов под VPN: автоматическая и ручная проверка новых версий, компактная кнопка-чип `↓ vX.Y.Z` в заголовке окна, раздел «Обновления» в Параметрах (включая опциональную автоустановку) и индикация в tooltip трея.
@@ -39,6 +48,15 @@
 ---
 
 ## English
+
+### 0.1.5 — 2026-12-11
+
+- Reworked the Recommended Sites dialog: 72 popular Russian services in 11 categories, cards with bundled logos, select all/clear all, per-category select/clear, live counter, and compact circular checkboxes.
+- Added government, banking, marketplace, delivery, streaming, social, telecom, travel, work, health, and other services that often fail over a foreign VPN.
+- Running Applications picker now shows real executable icons, search, background-process toggle, selected counter, and a disabled add button when nothing is selected.
+- Replaced native checkboxes in dialogs with custom circular controls in both themes.
+- Recommended-site batches now deduplicate subdomains and companion domains to avoid redundant rules.
+- Fixed `scripts/build.ps1` so PyInstaller INFO output on stderr is no longer treated as a PowerShell build failure.
 
 ### 0.1.4 — 2026-12-11
 
