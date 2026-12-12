@@ -2,6 +2,13 @@
 
 ## Русский
 
+### 0.1.5.2 — 2026-12-12
+
+- Исправлена ситуация, когда после обновления открывался старый интерфейс без новых функций: WebView2 теперь использует отдельный профиль для каждой версии, поэтому старый `app.js` и `style.css` не берутся из кэша.
+- Ссылки на `app.js` и `style.css` получили версионный параметр, а старые профили WebView2 удаляются при запуске приложения.
+- Установщик и деинсталлятор принудительно завершают старый `BypassWay.exe`, чтобы он не оставался в трее и не перехватывал запуск новой версии.
+- Очистка кэша WebView2 не затрагивает `config.json` и пользовательские правила.
+
 ### 0.1.5.1 — 2026-12-12
 
 - Установщик теперь корректно обновляет существующую установку: тот же `AppId` и каталог, без второй копии приложения.
@@ -56,6 +63,13 @@
 ---
 
 ## English
+
+### 0.1.5.2 — 2026-12-12
+
+- Fixed upgrades opening the old UI without new features: WebView2 now uses a separate profile per app version, so stale `app.js` and `style.css` are never reused from cache.
+- Added versioned URLs for `app.js` and `style.css`; old WebView2 profiles are removed on app startup.
+- The installer and uninstaller force-close the old `BypassWay.exe` so a tray instance cannot intercept the new build.
+- WebView2 cache cleanup does not touch `config.json` or user rules.
 
 ### 0.1.5.1 — 2026-12-12
 

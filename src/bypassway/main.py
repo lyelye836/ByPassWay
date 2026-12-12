@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 import traceback
@@ -15,6 +16,7 @@ from typing import Any, Callable
 
 import webview
 
+from bypassway import __version__
 from bypassway.bridge import Bridge
 from bypassway.config import ConfigStore
 from bypassway.packet_engine import PacketEngine
@@ -50,6 +52,28 @@ def _ui_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(getattr(sys, "_MEIPASS")) / "bypassway" / "ui"
     return Path(__file__).resolve().parent / "ui"
+
+
+def _webview_storage_dir(data_dir: Path) -> Path:
+    """Keep WebView2 caches isolated per app version so upgrades never reuse old JS/CSS."""
+    return data_dir / f"webview2-{__version__}"
+
+
+def _cleanup_webview_profiles(data_dir: Path, keep: Path) -> None:
+    candidates = list(data_dir.glob("webview2*"))
+    legacy = data_dir / "EBWebView"
+    if legacy.is_dir():
+        candidates.append(legacy)
+    for path in candidates:
+        if path == keep:
+            continue
+        try:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
 
 
 def _default_titlebar_mode() -> str:
@@ -156,6 +180,8 @@ def run(
 
     store = ConfigStore()
     _install_crash_handlers(store.data_dir)
+    webview_storage = _webview_storage_dir(store.data_dir)
+    _cleanup_webview_profiles(store.data_dir, webview_storage)
     routes = RouteManager(store)
     packet_engine = PacketEngine(store)
     dns_worker = DnsRefreshWorker(store, routes)
@@ -480,7 +506,7 @@ def run(
     start_kwargs: dict[str, object] = {
         "func": startup,
         "args": (main_window,),
-        "storage_path": str(store.data_dir / "webview2"),
+        "storage_path": str(webview_storage),
         "private_mode": False,
     }
     if icon is not None:

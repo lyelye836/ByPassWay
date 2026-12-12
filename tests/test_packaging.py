@@ -6,7 +6,7 @@ import re
 import sys
 
 from bypassway import __version__
-from bypassway.main import _default_titlebar_mode, _icon_path, _ui_dir
+from bypassway.main import _cleanup_webview_profiles, _default_titlebar_mode, _icon_path, _ui_dir, _webview_storage_dir
 
 
 def test_version_matches_pyproject_and_changelog() -> None:
@@ -31,6 +31,29 @@ def test_required_ui_assets_and_licenses_exist() -> None:
     assert (root / "assets" / "bypassway.png").is_file()
     for doc in ("LICENSE", "THIRD_PARTY_NOTICES.md", "LICENSE-LGPL-3.0.txt", "LICENSE-PSUTIL-BSD-3.txt"):
         assert (root / doc).is_file()
+
+
+def test_ui_assets_are_cache_busted() -> None:
+    html = (_ui_dir() / "index.html").read_text(encoding="utf-8")
+    assert f"style.css?v={__version__}" in html
+    assert f"app.js?v={__version__}" in html
+
+
+def test_webview_storage_is_versioned_and_cleans_old_profiles(tmp_path: Path) -> None:
+    old = tmp_path / "webview2"
+    old.mkdir()
+    (old / "Cache").mkdir()
+    legacy = tmp_path / "EBWebView"
+    legacy.mkdir()
+    keep = _webview_storage_dir(tmp_path)
+    keep.mkdir()
+
+    _cleanup_webview_profiles(tmp_path, keep)
+
+    assert not old.exists()
+    assert not legacy.exists()
+    assert keep.is_dir()
+    assert keep.name == f"webview2-{__version__}"
 
 
 def test_frozen_resource_paths_use_meipass(monkeypatch, tmp_path: Path) -> None:
@@ -88,6 +111,7 @@ def test_build_script_installer_and_release_workflow_configured() -> None:
     assert "restartreplace" in iss_text
     assert "taskkill.exe" in iss_text
     assert "sc.exe" in iss_text
+    assert "[UninstallRun]" in iss_text
     system_text = (root / "src" / "bypassway" / "system.py").read_text(encoding="utf-8")
     assert "Local\\\\BypassWaySingleInstance" in system_text
     assert "PrivilegesRequired=admin" in iss_text
