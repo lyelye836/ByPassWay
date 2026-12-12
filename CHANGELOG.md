@@ -2,6 +2,14 @@
 
 ## Русский
 
+### 0.1.5.1 — 2026-12-12
+
+- Установщик теперь корректно обновляет существующую установку: тот же `AppId` и каталог, без второй копии приложения.
+- Перед заменой файлов Setup закрывает BypassWay, при необходимости принудительно, останавливает WinDivert и ждёт освобождения драйвера.
+- Для занятых файлов включён `restartreplace`: если драйвер всё ещё заблокирован, замена планируется на перезагрузку вместо ошибки «код 5».
+- Автообновление установленной версии запускает Setup только после завершения старого процесса, как уже сделано для portable/single-file.
+- Поддержаны четырёхкомпонентные версии вида `0.1.5.1` в проверке обновлений.
+
 ### 0.1.5 — 2026-12-11
 
 - Полностью переработано окно «Рекомендуемые сайты»: 72 популярных российских сервиса в 11 категориях, карточки с локальными логотипами, выбор всех сайтов и всей категории, снятие выбора, живой счётчик и компактные круглые чекбоксы.
@@ -48,6 +56,14 @@
 ---
 
 ## English
+
+### 0.1.5.1 — 2026-12-12
+
+- The installer now upgrades an existing installation in place using the same `AppId` and directory, without creating a second copy.
+- Setup closes BypassWay before replacing files, force-closes it when needed, stops WinDivert, and waits for the driver to be released.
+- Enabled `restartreplace` for locked files, so a still-locked driver is scheduled for replacement on reboot instead of failing with error 5.
+- Installed-mode auto-update now launches Setup only after the old process exits, matching portable/single-file behavior.
+- Added support for four-component versions such as `0.1.5.1` in update checks.
 
 ### 0.1.5 — 2026-12-11
 

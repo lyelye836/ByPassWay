@@ -83,7 +83,13 @@ def test_build_script_installer_and_release_workflow_configured() -> None:
     iss_path = root / "scripts" / "installer.iss"
     assert iss_path.is_file()
     iss_text = iss_path.read_text(encoding="utf-8")
-    assert "AppMutex=Local\\BypassWaySingleInstance" in iss_text
+    assert "CloseApplications=force" in iss_text
+    assert "RestartApplications=no" in iss_text
+    assert "restartreplace" in iss_text
+    assert "taskkill.exe" in iss_text
+    assert "sc.exe" in iss_text
+    system_text = (root / "src" / "bypassway" / "system.py").read_text(encoding="utf-8")
+    assert "Local\\\\BypassWaySingleInstance" in system_text
     assert "PrivilegesRequired=admin" in iss_text
 
     wf_path = root / ".github" / "workflows" / "release.yml"

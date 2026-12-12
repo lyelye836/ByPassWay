@@ -34,8 +34,8 @@ _ALLOWED_UPDATE_HOSTS = frozenset(
 )
 _MAX_METADATA_BYTES = 262_144
 _MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
-_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
-_TAG_IN_URL_RE = re.compile(r"/releases/tag/(v?\d+\.\d+\.\d+)(?:[/?#]|$)")
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$")
+_TAG_IN_URL_RE = re.compile(r"/releases/tag/(v?\d+\.\d+\.\d+(?:\.\d+)?)(?:[/?#]|$)")
 _SHA256_LINE_RE = re.compile(r"^([a-fA-F0-9]{64})\s+\*?(.+?)\s*$")
 
 InstallMode = Literal["installed", "portable", "singlefile", "source"]
@@ -56,12 +56,20 @@ class UpdateInfo:
     can_auto_install: bool = False
 
 
-def parse_version(raw: str) -> tuple[int, int, int]:
-    """Parse a strict X.Y.Z or vX.Y.Z semantic version tuple."""
+def parse_version(raw: str) -> tuple[int, int, int, int]:
+    """Parse a strict X.Y.Z or X.Y.Z.W semantic version tuple."""
     match = _SEMVER_RE.match(str(raw).strip())
     if not match:
         raise ValueError(f"Некорректный формат версии: {raw}")
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    return int(match.group(1)), int(match.group(2)), int(match.group(3)), int(match.group(4) or 0)
+
+
+def clean_version(raw: str) -> str:
+    """Return a validated version string without a leading v."""
+    text = str(raw).strip()
+    if not _SEMVER_RE.match(text):
+        raise ValueError(f"Некорректный формат версии: {raw}")
+    return text[1:] if text.startswith("v") else text
 
 
 def is_newer_version(latest: str, current: str) -> bool:
@@ -166,7 +174,7 @@ def check_for_update(
 ) -> UpdateInfo:
     """Check GitHub Releases without using rate-limited api.github.com."""
     mode = install_mode or detect_install_mode()
-    cur_clean = ".".join(str(x) for x in parse_version(current_version))
+    cur_clean = clean_version(current_version)
     getter = http_get or (lambda u, t: _http_get_text(u, timeout=t))
 
     final_url, _ = getter(RELEASES_LATEST_URL, timeout)
@@ -174,7 +182,7 @@ def check_for_update(
     if not tag:
         raise ValueError("Не удалось определить последнюю версию на GitHub Releases")
 
-    latest_clean = ".".join(str(x) for x in parse_version(tag))
+    latest_clean = clean_version(tag)
     if not is_newer_version(latest_clean, cur_clean):
         return UpdateInfo(
             current_version=cur_clean,
@@ -347,17 +355,37 @@ def launch_update(
     cur_pid = os.getpid() if pid is None else pid
 
     if install_mode == "installed":
+        run_dir = artifact_path.parent
+        script_path = run_dir / "apply_installer.ps1"
+        script_text = "\n".join(
+            [
+                "$ErrorActionPreference = 'Stop'",
+                f"$targetPid = {int(cur_pid)}",
+                "for ($i = 0; $i -lt 120; $i++) {",
+                "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+                "    Start-Sleep -Milliseconds 250",
+                "}",
+                "Start-Sleep -Milliseconds 1500",
+                f"$setup = Start-Process -FilePath {_ps_quote(str(artifact_path))} -ArgumentList '/SP-','/SILENT','/NORESTART','/CLOSEAPPLICATIONS' -Wait -PassThru",
+                "if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }",
+                f"Remove-Item -LiteralPath {_ps_quote(str(run_dir))} -Recurse -Force -ErrorAction SilentlyContinue",
+            ]
+        )
+        script_path.write_text(script_text, encoding="utf-8-sig")
         popen(
             [
-                str(artifact_path),
-                "/SP-",
-                "/SILENT",
-                "/NORESTART",
-                "/CLOSEAPPLICATIONS",
-                "/RESTARTAPPLICATIONS",
+                _powershell_exe(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(script_path),
             ],
             close_fds=True,
-            creationflags=creation_flags,
+            creationflags=creation_flags | getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         return
 

@@ -12,11 +12,20 @@ from bypassway import updater
 
 
 def test_parse_version_and_comparison() -> None:
-    assert updater.parse_version("0.1.3") == (0, 1, 3)
-    assert updater.parse_version("v1.2.10") == (1, 2, 10)
+    assert updater.parse_version("0.1.3") == (0, 1, 3, 0)
+    assert updater.parse_version("v1.2.10") == (1, 2, 10, 0)
+    assert updater.parse_version("0.1.5.1") == (0, 1, 5, 1)
+    assert updater.clean_version("v0.1.5.1") == "0.1.5.1"
     assert updater.is_newer_version("0.1.4", "0.1.3") is True
+    assert updater.is_newer_version("0.1.5.1", "0.1.5") is True
     assert updater.is_newer_version("0.1.3", "0.1.3") is False
     assert updater.is_newer_version("0.1.2", "0.1.3") is False
+    assert (
+        updater._extract_tag_from_url(
+            "https://github.com/lyelye836/ByPassWay/releases/tag/v0.1.5.1"
+        )
+        == "v0.1.5.1"
+    )
 
     with pytest.raises(ValueError):
         updater.parse_version("0.1.3-beta")
@@ -152,11 +161,17 @@ def test_launch_update_installed_and_portable_and_zipslip(tmp_path: Path) -> Non
         launched.append(list(cmd))
         return object()
 
-    setup_exe = tmp_path / "BypassWay-v0.1.4-windows-setup.exe"
+    setup_exe = tmp_path / "BypassWay-v0.1.5.1-windows-setup.exe"
     setup_exe.write_bytes(b"MZ")
-    updater.launch_update(setup_exe, "installed", popen=fake_popen)
-    assert launched and launched[0][0] == str(setup_exe)
-    assert "/SILENT" in launched[0]
+    updater.launch_update(setup_exe, "installed", pid=99999, popen=fake_popen)
+    assert launched
+    assert Path(launched[0][0]).name.lower() == "powershell.exe"
+    installer_script = tmp_path / "apply_installer.ps1"
+    assert installer_script.is_file()
+    installer_text = installer_script.read_text(encoding="utf-8-sig")
+    assert "/SILENT" in installer_text
+    assert str(setup_exe) in installer_text
+    assert "$targetPid = 99999" in installer_text
 
     # Portable zip extraction + helper script generation.
     launched.clear()
