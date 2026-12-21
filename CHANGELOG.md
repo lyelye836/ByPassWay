@@ -2,6 +2,16 @@
 
 ## Русский
 
+### 0.1.5.3 — 2026-12-13
+
+- Исправлен запуск автообновления установленной версии: скрытый PowerShell-помощник с `CREATE_BREAKAWAY_FROM_JOB` ждёт завершения BypassWay и только потом запускает Setup; если помощник не стартовал, используется прямой запуск установщика, затем `ShellExecuteW` и видимый запуск, а при отказе всех способов ошибка показывается в интерфейсе, и приложение не закрывается.
+- Добавлен лог `%TEMP%\BypassWay-update-launch.log`; если тихий запуск не удался, установщик открывается видимо, чтобы ошибка не осталась незамеченной.
+- Для portable/single-file helper добавлен `CREATE_BREAKAWAY_FROM_JOB`, чтобы процесс обновления не убивался вместе с приложением.
+- Автоустановка обновления для установленной версии теперь доступна только при запуске с правами администратора (staging-каталог в `%ProgramData%` защищён ACL); без прав администратора открывается страница релиза — это исключает подмену установщика перед запросом UAC.
+- Ошибки DNS для привязанных доменов пишутся в журнал предупреждением (однократно на домен) и сбрасываются, когда домен снова начинает резолвиться.
+- Срок жизни IP, найденных пассивным DNS-сниффером, теперь учитывается планировщиком: просроченные маршруты снимаются вовремя, не дожидаясь общего цикла обновления.
+- Пользователям с 0.1.5.2 нужно один раз вручную установить 0.1.5.3; дальнейшие автообновления пойдут через исправленный запуск.
+
 ### 0.1.5.2 — 2026-12-12
 
 - Исправлена ситуация, когда после обновления открывался старый интерфейс без новых функций: WebView2 теперь использует отдельный профиль для каждой версии, поэтому старый `app.js` и `style.css` не берутся из кэша.
@@ -63,6 +73,16 @@
 ---
 
 ## English
+
+### 0.1.5.3 — 2026-12-13
+
+- Fixed installed-version auto-update launch: a hidden PowerShell helper with `CREATE_BREAKAWAY_FROM_JOB` waits for BypassWay to exit and only then starts Setup; if the helper cannot start, the app falls back to a direct installer launch, then `ShellExecuteW`, then a visible launch; if every method fails, the error is shown in the UI and the app stays open.
+- Added `%TEMP%\BypassWay-update-launch.log`; if the silent launch fails, the installer opens visibly so the error is not hidden.
+- Added `CREATE_BREAKAWAY_FROM_JOB` for the portable/single-file update helper so it is not terminated with the app process tree.
+- Installed-version auto-install now requires running elevated (its `%ProgramData%` staging dir is ACL-protected); without elevation BypassWay opens the release page instead, preventing installer replacement before the UAC prompt.
+- DNS failures for linked domains are now logged as a one-time warning per domain and cleared once the domain resolves again.
+- The TTL of IPs discovered by the passive DNS sniffer is now honored by the scheduler, so expired routes are removed on time instead of waiting for the regular refresh cycle.
+- Users on 0.1.5.2 must install 0.1.5.3 manually once; later auto-updates use the fixed launcher.
 
 ### 0.1.5.2 — 2026-12-12
 

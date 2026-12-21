@@ -826,3 +826,89 @@ def test_network_monitor_stop_prevents_callbacks_and_supports_restart() -> None:
     assert mon._thread is not None and mon._thread.is_alive()
     mon.stop()
     assert mon._thread is None
+
+
+def test_next_refresh_delay_honors_discovered_ip_ttl_and_prunes_expired(tmp_path: Path) -> None:
+    from bypassway.network import DnsQueryResult
+
+    now = [1000.0]
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+
+    def gw_lookup(host: str, gw: str) -> DnsQueryResult:
+        if host in {"site.example", "www.site.example"}:
+            return DnsQueryResult(("93.184.216.34",), (), 300)
+        return DnsQueryResult((), (), None, "not found")
+
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: (_ for _ in ()).throw(ValueError("use gateway")),
+        gateway_dns_lookup=gw_lookup,
+        conn_provider=lambda kind="tcp": [],
+        clock=lambda: now[0],
+    )
+    store.add_sites(["site.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    assert manager.next_refresh_delay(300) == 300.0
+
+    found = manager.register_discovered_ips("cdn.site.example", ("151.101.1.69",), ttl=60)
+    assert found is not None and found["added"] == 1
+    assert manager.next_refresh_delay(300) == 60.0
+
+    now[0] = 1061.0
+    manager.refresh_due_sites(store.snapshot()["sites"], max_interval_sec=300)
+    assert "151.101.1.69" not in manager.routed_site_ips()
+    assert "151.101.1.69" not in manager.site_statuses()["site.example"]["ips"]
+
+
+def test_linked_domain_dns_failure_is_logged_once_and_cleared(tmp_path: Path) -> None:
+    from bypassway.network import DnsQueryResult
+
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot())
+    broken = [True]
+
+    def gw_lookup(host: str, gw: str) -> DnsQueryResult:
+        if host in {"site.example", "www.site.example"}:
+            return DnsQueryResult(("93.184.216.34",), (), 300)
+        if host == "cdn.example.net" and not broken[0]:
+            return DnsQueryResult(("151.101.1.69",), (), 300)
+        return DnsQueryResult((), (), None, "DNS вернул код ошибки 3")
+
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: (_ for _ in ()).throw(ValueError("NXDOMAIN")),
+        gateway_dns_lookup=gw_lookup,
+        conn_provider=lambda kind="tcp": [],
+        clock=lambda: 1000.0,
+    )
+    store.add_sites(["site.example"], "direct", auto_link_companions=False)
+    store.set_site_linked_domains("site.example", ["cdn.example.net"])
+
+    def linked_warnings() -> list[str]:
+        return [
+            entry["message"]
+            for entry in store.snapshot()["logs"]
+            if entry["level"] == "warn" and "cdn.example.net" in entry["message"]
+        ]
+
+    manager.sync_sites(store.snapshot()["sites"])
+    first = linked_warnings()
+    assert len(first) == 1
+    assert "site.example" in first[0]
+
+    # The same failure must not spam the log.
+    manager.sync_sites(store.snapshot()["sites"], force_resolve=True)
+    assert len(linked_warnings()) == 1
+
+    # Once the linked domain resolves, routes appear and the warning state clears.
+    broken[0] = False
+    manager.sync_sites(store.snapshot()["sites"], force_resolve=True)
+    assert "151.101.1.69" in manager.routed_site_ips()
+
+    # A later failure is reported again because the state was cleared.
+    broken[0] = True
+    manager.sync_sites(store.snapshot()["sites"], force_resolve=True)
+    assert len(linked_warnings()) == 2

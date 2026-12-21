@@ -356,6 +356,7 @@ class ResolvedDomain:
     cnames: tuple[str, ...]
     hosts: tuple[str, ...]
     error: str | None = None
+    host_errors: tuple[tuple[str, str], ...] = ()
 
 
 def _encode_dns_name(ascii_host: str) -> bytes:
@@ -564,12 +565,14 @@ def resolve_domain_bundle(
 ) -> ResolvedDomain:
     """Resolve primary domain, optional www subdomain, and linked domains via gateway + system DNS."""
     hosts: list[str] = [domain]
+    linked_hosts: set[str] = set()
     if include_subdomains and not domain.startswith("www."):
         hosts.append(f"www.{domain}")
     for extra in linked_domains:
         cleaned = str(extra).strip().lower().rstrip(".")
         if cleaned and cleaned not in hosts:
             hosts.append(cleaned)
+            linked_hosts.add(cleaned)
             if include_subdomains and not cleaned.startswith("www.") and cleaned.count(".") == 1:
                 www_extra = f"www.{cleaned}"
                 if www_extra not in hosts:
@@ -579,9 +582,11 @@ def resolve_domain_bundle(
     cnames: list[str] = []
     min_ttl: int | None = None
     primary_errors: list[str] = []
+    host_errors: list[tuple[str, str]] = []
 
     for idx, host in enumerate(hosts):
         host_ips: set[str] = set()
+        host_error: str | None = None
         if gateway:
             gw_res = gateway_dns_lookup(host, gateway)
             host_ips.update(gw_res.ips)
@@ -590,20 +595,27 @@ def resolve_domain_bundle(
                     cnames.append(cname)
             if gw_res.min_ttl is not None and (gw_res.ips or gw_res.cnames):
                 min_ttl = gw_res.min_ttl if min_ttl is None else min(min_ttl, gw_res.min_ttl)
-            elif idx == 0 and gw_res.error:
-                primary_errors.append(gw_res.error)
+            elif gw_res.error:
+                host_error = gw_res.error
+                if idx == 0:
+                    primary_errors.append(gw_res.error)
 
         try:
             host_ips.update(system_lookup(host))
         except (ValueError, KeyError) as exc:
             if idx == 0:
                 primary_errors.append(str(exc))
+            elif host_error is None:
+                host_error = str(exc)
 
+        # Only report failures for explicitly linked domains (not their synthetic www alias).
+        if host in linked_hosts and not host_ips and host_error:
+            host_errors.append((host, host_error))
         ips.update(host_ips)
 
     if not ips:
         msg = primary_errors[-1] if primary_errors else f"DNS не вернул публичных IPv4-адресов для {domain}"
-        return ResolvedDomain((), min_ttl, tuple(cnames), tuple(hosts), error=msg)
+        return ResolvedDomain((), min_ttl, tuple(cnames), tuple(hosts), error=msg, host_errors=tuple(host_errors))
 
     return ResolvedDomain(
         ips=tuple(sorted(ips, key=ipaddress.IPv4Address)),
@@ -611,6 +623,7 @@ def resolve_domain_bundle(
         cnames=tuple(cnames),
         hosts=tuple(hosts),
         error=None,
+        host_errors=tuple(host_errors),
     )
 
 

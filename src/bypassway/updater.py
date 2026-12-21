@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import hmac
 import json
@@ -171,6 +172,7 @@ def check_for_update(
     install_mode: InstallMode | None = None,
     timeout: float = 8.0,
     http_get: Callable[[str, float], tuple[str, str]] | None = None,
+    admin_check: Callable[[], bool] | None = None,
 ) -> UpdateInfo:
     """Check GitHub Releases without using rate-limited api.github.com."""
     mode = install_mode or detect_install_mode()
@@ -212,6 +214,12 @@ def check_for_update(
     expected_sha = checksums.get(asset_name) if asset_name else None
     asset_url = f"{RELEASE_DOWNLOAD_BASE}/{tag}/{asset_name}" if asset_name else None
     can_auto = bool(mode != "source" and asset_name and asset_url and expected_sha)
+    # The installed Setup elevates via UAC. Auto-launching it from a non-admin,
+    # user-writable staging dir would let a same-user process swap the installer
+    # between the SHA-256 check and launch (TOCTOU). Only elevated runs (whose
+    # staging dir is ACL-protected, see _create_update_staging_dir) may auto-install.
+    if can_auto and mode == "installed" and not (admin_check or is_admin)():
+        can_auto = False
 
     return UpdateInfo(
         current_version=cur_clean,
@@ -341,6 +349,21 @@ def _is_dir_writable(directory: Path) -> bool:
         return False
 
 
+def _update_launch_log(message: str) -> None:
+    try:
+        path = Path(tempfile.gettempdir()) / "BypassWay-update-launch.log"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+    except OSError:
+        pass
+
+
+def _shell_execute_open(path: str, parameters: str, workdir: str) -> int:
+    import ctypes
+
+    return int(ctypes.windll.shell32.ShellExecuteW(None, "open", path, parameters, workdir, 0))
+
+
 def launch_update(
     artifact_path: Path,
     install_mode: InstallMode,
@@ -348,6 +371,7 @@ def launch_update(
     current_exe: Path | None = None,
     pid: int | None = None,
     popen: Callable[..., object] = subprocess.Popen,
+    shell_execute: Callable[[str, str, str], int] | None = None,
 ) -> None:
     """Launch the verified installer or detached replacement helper for the current install mode."""
     creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -355,6 +379,13 @@ def launch_update(
     cur_pid = os.getpid() if pid is None else pid
 
     if install_mode == "installed":
+        args = ["/SP-", "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"]
+        base_flags = creation_flags | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+
+        # A detached helper waits for this process to exit before starting Setup, so
+        # Setup never races the still-alive app. CREATE_BREAKAWAY_FROM_JOB keeps the
+        # helper alive if BypassWay runs inside a job object.
         run_dir = artifact_path.parent
         script_path = run_dir / "apply_installer.ps1"
         script_text = "\n".join(
@@ -365,28 +396,57 @@ def launch_update(
                 "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
                 "    Start-Sleep -Milliseconds 250",
                 "}",
-                "Start-Sleep -Milliseconds 1500",
-                f"$setup = Start-Process -FilePath {_ps_quote(str(artifact_path))} -ArgumentList '/SP-','/SILENT','/NORESTART','/CLOSEAPPLICATIONS' -Wait -PassThru",
-                "if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }",
+                "Start-Sleep -Milliseconds 800",
+                f"Start-Process -FilePath {_ps_quote(str(artifact_path))} -ArgumentList '/SP- /SILENT /NORESTART /CLOSEAPPLICATIONS' -Wait",
                 f"Remove-Item -LiteralPath {_ps_quote(str(run_dir))} -Recurse -Force -ErrorAction SilentlyContinue",
             ]
         )
-        script_path.write_text(script_text, encoding="utf-8-sig")
-        popen(
-            [
-                _powershell_exe(),
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-                str(script_path),
-            ],
-            close_fds=True,
-            creationflags=creation_flags | getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        try:
+            script_path.write_text(script_text, encoding="utf-8-sig")
+            popen(
+                [
+                    _powershell_exe(),
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                ],
+                close_fds=True,
+                creationflags=base_flags | breakaway,
+            )
+            _update_launch_log(f"Started installer helper with breakaway: {script_path}")
+            return
+        except OSError as exc:
+            _update_launch_log(f"Installer helper launch failed: {exc}; trying direct launch")
+
+        try:
+            popen([str(artifact_path), *args], close_fds=True, creationflags=base_flags)
+            _update_launch_log(f"Started installer directly: {artifact_path}")
+            return
+        except OSError as exc:
+            _update_launch_log(f"Direct installer launch failed: {exc}")
+
+        parameters = subprocess.list2cmdline(args)
+        try:
+            code = (shell_execute or _shell_execute_open)(
+                str(artifact_path), parameters, str(artifact_path.parent)
+            )
+        except Exception as exc:
+            code = 0
+            _update_launch_log(f"ShellExecute failed: {exc}")
+        if code > 32:
+            _update_launch_log(f"Started installer via shell: {artifact_path}")
+            return
+        _update_launch_log(f"ShellExecute returned {code}; opening visible installer")
+        try:
+            os.startfile(str(artifact_path))
+        except OSError as exc:
+            _update_launch_log(f"Visible installer launch failed: {exc}")
+            raise OSError(f"Не удалось запустить установщик обновления: {exc}") from exc
         return
 
     if install_mode not in {"portable", "singlefile"}:
@@ -417,7 +477,7 @@ def launch_update(
         [
             "$ErrorActionPreference = 'Stop'",
             f"$targetPid = {int(cur_pid)}",
-            "for ($i = 0; $i -lt 60; $i++) {",
+            "for ($i = 0; $i -lt 120; $i++) {",
             "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
             "    Start-Sleep -Milliseconds 250",
             "}",
@@ -429,21 +489,25 @@ def launch_update(
     )
     script_path.write_text(script_text, encoding="utf-8-sig")
 
-    popen(
-        [
-            _powershell_exe(),
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(script_path),
-        ],
-        close_fds=True,
-        creationflags=creation_flags | getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    helper_cmd = [
+        _powershell_exe(),
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        str(script_path),
+    ]
+    helper_flags = creation_flags | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    try:
+        popen(helper_cmd, close_fds=True, creationflags=helper_flags | breakaway)
+    except OSError as exc:
+        _update_launch_log(f"Breakaway helper launch failed: {exc}; retrying without breakaway")
+        popen(helper_cmd, close_fds=True, creationflags=helper_flags)
+    _update_launch_log(f"Started {install_mode} update helper: {script_path}")
 
 
 class UpdateCheckerWorker:

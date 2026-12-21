@@ -32,6 +32,12 @@ config.json
 *.bak
 /*.html
 
+# Local assistant/audit scratch artifacts (never committed)
+backups/
+REMOVE_SWARM_STATUS.txt
+.swarm-loc-backup/
+.tmp-swarm-loc/
+
 # IDE, OS, and assistant workspace files
 .vscode/
 .idea/

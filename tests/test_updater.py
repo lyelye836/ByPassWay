@@ -80,13 +80,30 @@ def test_check_for_update_parses_redirect_and_sha256sums() -> None:
             return url, '{"notes": "Добавлено самообновление"}'
         raise AssertionError(f"Unexpected URL: {url}")
 
-    info = updater.check_for_update("0.1.3", install_mode="installed", http_get=fake_get)
+    info = updater.check_for_update(
+        "0.1.3", install_mode="installed", http_get=fake_get, admin_check=lambda: True
+    )
     assert info.available is True
     assert info.latest_version == "0.1.4"
     assert info.asset_name == "BypassWay-v0.1.4-windows-setup.exe"
     assert info.asset_sha256 == sha_setup
     assert info.can_auto_install is True
     assert info.notes == "Добавлено самообновление"
+
+    # Installed auto-install is disabled without elevation (user-writable staging).
+    as_user = updater.check_for_update(
+        "0.1.3", install_mode="installed", http_get=fake_get, admin_check=lambda: False
+    )
+    assert as_user.available is True
+    assert as_user.asset_url.endswith("BypassWay-v0.1.4-windows-setup.exe")
+    assert as_user.can_auto_install is False
+
+    # Portable updates never elevate, so non-admin auto-install stays enabled.
+    portable = updater.check_for_update(
+        "0.1.3", install_mode="portable", http_get=fake_get, admin_check=lambda: False
+    )
+    assert portable.asset_name == "BypassWay-v0.1.4-windows-portable.zip"
+    assert portable.can_auto_install is True
 
     # Same version returns available=False without fetching SHA256SUMS.
     up_to_date = updater.check_for_update("0.1.4", install_mode="installed", http_get=fake_get)
@@ -154,6 +171,94 @@ def test_download_and_verify_checks_sha256_and_fails_closed(tmp_path: Path) -> N
     assert list(bad_stage.glob("BypassWay-update-*")) == []
 
 
+def test_launch_update_installed_runs_detached_helper_waiting_for_exit(tmp_path: Path) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.3-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    launched: list[tuple[list[str], dict]] = []
+
+    def fake_popen(cmd, **kwargs):
+        launched.append((list(cmd), kwargs))
+        return object()
+
+    updater.launch_update(setup_exe, "installed", pid=99999, popen=fake_popen)
+
+    assert len(launched) == 1
+    cmd, kwargs = launched[0]
+    assert Path(cmd[0]).name.lower() == "powershell.exe"
+    script_path = tmp_path / "apply_installer.ps1"
+    assert cmd[-1] == str(script_path)
+    text = script_path.read_text(encoding="utf-8-sig")
+    assert "$targetPid = 99999" in text
+    assert "/SILENT" in text
+    assert str(setup_exe) in text
+    assert "-Wait" in text
+    assert kwargs["creationflags"] & 0x01000000
+
+
+def test_launch_update_installed_falls_back_to_shell(tmp_path: Path) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.3-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    shell_calls: list[tuple[str, str, str]] = []
+    popen_calls: list[list[str]] = []
+
+    def fail_popen(cmd, **kwargs):
+        popen_calls.append(list(cmd))
+        raise OSError("launch failed")
+
+    def fake_shell(path: str, parameters: str, workdir: str) -> int:
+        shell_calls.append((path, parameters, workdir))
+        return 42
+
+    updater.launch_update(
+        setup_exe, "installed", popen=fail_popen, shell_execute=fake_shell
+    )
+
+    # Helper first, then direct installer launch; both failed before ShellExecute.
+    assert len(popen_calls) == 2
+    assert Path(popen_calls[0][0]).name.lower() == "powershell.exe"
+    assert popen_calls[1][0] == str(setup_exe)
+    assert "/SILENT" in popen_calls[1]
+    assert shell_calls
+    assert shell_calls[0][0] == str(setup_exe)
+    assert "/SILENT" in shell_calls[0][1]
+
+
+def test_launch_update_installed_visible_fallback(tmp_path: Path, monkeypatch) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.3-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    started: list[str] = []
+    monkeypatch.setattr(updater.os, "startfile", lambda path: started.append(path), raising=False)
+
+    def fail_popen(*args, **kwargs):
+        raise OSError("launch failed")
+
+    updater.launch_update(
+        setup_exe, "installed", popen=fail_popen, shell_execute=lambda *args: 5
+    )
+
+    assert started == [str(setup_exe)]
+
+
+def test_launch_update_installed_raises_when_all_launch_methods_fail(
+    tmp_path: Path, monkeypatch
+) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.3-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+
+    def fail_popen(*args, **kwargs):
+        raise OSError("launch failed")
+
+    def fail_startfile(path: str) -> None:
+        raise OSError("startfile failed")
+
+    monkeypatch.setattr(updater.os, "startfile", fail_startfile, raising=False)
+
+    with pytest.raises(OSError, match="Не удалось запустить установщик обновления"):
+        updater.launch_update(
+            setup_exe, "installed", popen=fail_popen, shell_execute=lambda *args: 5
+        )
+
+
 def test_launch_update_installed_and_portable_and_zipslip(tmp_path: Path) -> None:
     launched: list[list[str]] = []
 
@@ -161,17 +266,24 @@ def test_launch_update_installed_and_portable_and_zipslip(tmp_path: Path) -> Non
         launched.append(list(cmd))
         return object()
 
-    setup_exe = tmp_path / "BypassWay-v0.1.5.1-windows-setup.exe"
+    shell_calls: list[tuple[str, str, str]] = []
+
+    def fake_shell(path: str, parameters: str, workdir: str) -> int:
+        shell_calls.append((path, parameters, workdir))
+        return 42
+
+    setup_exe = tmp_path / "BypassWay-v0.1.5.3-windows-setup.exe"
     setup_exe.write_bytes(b"MZ")
-    updater.launch_update(setup_exe, "installed", pid=99999, popen=fake_popen)
+    updater.launch_update(setup_exe, "installed", pid=99999, popen=fake_popen, shell_execute=fake_shell)
     assert launched
     assert Path(launched[0][0]).name.lower() == "powershell.exe"
     installer_script = tmp_path / "apply_installer.ps1"
     assert installer_script.is_file()
     installer_text = installer_script.read_text(encoding="utf-8-sig")
+    assert "$targetPid = 99999" in installer_text
     assert "/SILENT" in installer_text
     assert str(setup_exe) in installer_text
-    assert "$targetPid = 99999" in installer_text
+    assert not shell_calls
 
     # Portable zip extraction + helper script generation.
     launched.clear()

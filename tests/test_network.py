@@ -233,6 +233,51 @@ def test_resolve_domain_bundle_merges_gateway_system_www_and_linked() -> None:
     assert bundle.cnames == ("edge.2ip.io",)
     assert bundle.min_ttl == 60
     assert bundle.hosts == ("2ip.ru", "www.2ip.ru", "2ip.io", "www.2ip.io")
+    assert bundle.host_errors == ()
+
+
+def test_resolve_domain_bundle_records_only_linked_domain_failures() -> None:
+    def gw_lookup(host: str, server: str) -> DnsQueryResult:
+        if host == "2ip.ru":
+            return DnsQueryResult(("188.40.167.81",), (), 120)
+        return DnsQueryResult((), (), None, "not found")
+
+    def sys_lookup(host: str) -> list[str]:
+        if host == "2ip.ru":
+            return ["188.40.167.81"]
+        raise ValueError("NXDOMAIN")
+
+    bundle = resolve_domain_bundle(
+        "2ip.ru",
+        gateway="192.168.1.1",
+        include_subdomains=False,
+        linked_domains=["2ip.io", "www.2ip.io"],
+        gateway_dns_lookup=gw_lookup,
+        system_lookup=sys_lookup,
+    )
+    assert bundle.error is None
+    assert bundle.ips == ("188.40.167.81",)
+    assert bundle.host_errors == (("2ip.io", "not found"), ("www.2ip.io", "not found"))
+
+    # A resolved linked domain whose synthetic www host fails must not be reported.
+    def gw_lookup_partial(host: str, server: str) -> DnsQueryResult:
+        mapping = {
+            "2ip.ru": DnsQueryResult(("188.40.167.81",), (), 120),
+            "2ip.io": DnsQueryResult(("188.40.167.82",), (), 120),
+        }
+        return mapping.get(host, DnsQueryResult((), (), None, "not found"))
+
+    partial = resolve_domain_bundle(
+        "2ip.ru",
+        gateway="192.168.1.1",
+        include_subdomains=True,
+        linked_domains=["2ip.io"],
+        gateway_dns_lookup=gw_lookup_partial,
+        system_lookup=lambda host: [],
+    )
+    assert partial.error is None
+    assert "188.40.167.82" in partial.ips
+    assert partial.host_errors == ()
 
 
 def test_reset_tcp_connections_filters_by_ips_local_and_pid() -> None:

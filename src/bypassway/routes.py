@@ -124,12 +124,16 @@ class RouteManager:
                 return _MIN_WORKER_SLEEP_SECONDS
             if any(st.get("state") == "error" for st in self._site_statuses.values()):
                 return _MIN_WORKER_SLEEP_SECONDS
-            if not self._domain_ttl_info:
+            if not self._domain_ttl_info and not any(self._discovered_ips.values()):
                 return float(max_interval_sec)
             soonest = float(max_interval_sec)
             for resolved_at, raw_ttl in self._domain_ttl_info.values():
                 due_in = (resolved_at + self._effective_ttl(raw_ttl, max_interval_sec)) - now
                 soonest = min(soonest, due_in)
+            # Discovered subdomain IPs keep their own TTL and must be refreshed/pruned on time.
+            for discovered in self._discovered_ips.values():
+                for expires_at in discovered.values():
+                    soonest = min(soonest, expires_at - now)
             return max(_MIN_WORKER_SLEEP_SECONDS, soonest)
 
     def refresh_due_sites(self, sites: list[dict], *, max_interval_sec: int) -> dict[str, object]:
@@ -599,6 +603,7 @@ class RouteManager:
                         ips = list(bundle.ips)
                         self._domain_ips[domain] = ips
                         self._domain_ttl_info[domain] = (now, bundle.min_ttl)
+                        self._report_linked_domain_issues_locked(domain, bundle)
                         if prev_ips is not None and set(ips) != set(prev_ips):
                             self._store.append_log("action", f"DNS обновлён для {domain}: {len(ips)} IPv4")
 
@@ -724,6 +729,14 @@ class RouteManager:
             return {"state": "warn", "text": f"{ok_count}/{total} IPv4 · конфликт маршрута", "ips": ips}
         self._logged_issues.pop(f"route:{domain}", None)
         return {"state": "active", "text": f"{total} IPv4 · активен", "ips": ips}
+
+    def _report_linked_domain_issues_locked(self, domain: str, bundle: object) -> None:
+        host_errors = dict(getattr(bundle, "host_errors", ()) or ())
+        prefix = f"linked:{domain}:"
+        for host, reason in host_errors.items():
+            self._log_once(f"{prefix}{host}", "warn", f"{domain}: связанный домен {host} не резолвится — {reason}")
+        for key in [k for k in self._logged_issues if k.startswith(prefix) and k[len(prefix):] not in host_errors]:
+            self._logged_issues.pop(key, None)
 
     def _clear_domain_issues(self, domain: str) -> None:
         self._logged_issues.pop(f"dns:{domain}", None)

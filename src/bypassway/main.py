@@ -362,6 +362,15 @@ def run(
                 return
             shutting_down = True
             force_quit = True
+        try:
+            # Launch first: update helpers wait for this PID to exit before touching
+            # files, and a failed launch must leave the running app/UI intact.
+            launch_fn()
+        except Exception:
+            with quit_lock:
+                shutting_down = False
+                force_quit = False
+            raise
         if tray is not None:
             tray.hide_popup()
             tray.hide_main()
@@ -370,7 +379,6 @@ def run(
             tray.dispose()
         if guard is not None:
             guard.release()
-        launch_fn()
         try:
             main_window.destroy()
         except Exception:
