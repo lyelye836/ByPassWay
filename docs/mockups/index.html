@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BypassWay — тестовые макеты идей</title>
+<link rel="stylesheet" href="../../src/bypassway/ui/style.css">
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body class="mk-body">
+<header class="mk-bar">
+  <div class="mk-bar-title"><b>BypassWay</b> · тестовые макеты идей</div>
+  <button class="btn sm" id="mkTheme" type="button">Тёмная тема</button>
+</header>
+
+<main class="mk-wrap">
+  <section class="mk-intro">
+    <h1>Тестовые макеты идей</h1>
+    <p>Отдельные HTML-страницы для оценки внешнего вида. В приложение и релиз они не входят — это только предпросмотр, чтобы решить, что внедряем.</p>
+    <div class="mk-hint"><b>Подсказка:</b> на каждой странице несколько вариантов; тему можно переключить кнопкой справа вверху; ссылки «Все макеты» возвращают сюда.</div>
+  </section>
+
+  <div class="mk-hub">
+    <a class="mk-hub-card" href="onboarding.html">
+      <h2>Онбординг и объяснялки</h2>
+      <p>Три варианта первого запуска: приветственное окно «всё на одном экране», пошаговый слайдер и ненавязчивые подсказки прямо в интерфейсе.</p>
+      <span class="mk-open">Открыть →</span>
+    </a>
+    <a class="mk-hub-card" href="tray.html">
+      <h2>Трей</h2>
+      <p>Три варианта меню в трее: компактное меню со статусом, живая панель с паузой-переключателем и активными правилами, панель «здоровья» с предупреждениями.</p>
+      <span class="mk-open">Открыть →</span>
+    </a>
+    <a class="mk-hub-card" href="site-stats.html">
+      <h2>Статистика по сайтам</h2>
+      <p>Три варианта показа наблюдаемых метрик: мини-статистика в строке сайта, отдельная вкладка с таблицей и панель «Сейчас напрямую» с полосами маршрутов.</p>
+      <span class="mk-open">Открыть →</span>
+    </a>
+  </div>
+
+  <div class="mk-summary">
+    <b>Важно:</b> это статические макеты без реальных данных и без связи с приложением. Скриншоты/решения по каждому пункту — после вашего просмотра.
+  </div>
+</main>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("mkTheme");
+  function applyTheme() { themeBtn.textContent = root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"; }
+  themeBtn.addEventListener("click", () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; applyTheme(); });
+  applyTheme();
+})();
+</script>
+</body>
+</html>

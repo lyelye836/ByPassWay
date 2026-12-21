@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BypassWay — макеты: Статистика по сайтам</title>
+<link rel="stylesheet" href="../../src/bypassway/ui/style.css">
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body class="mk-body">
+<header class="mk-bar">
+  <a class="mk-back" href="index.html">← Все макеты</a>
+  <div class="mk-bar-title"><b>BypassWay</b> · макеты · Статистика по сайтам</div>
+  <button class="btn sm" id="mkTheme" type="button">Тёмная тема</button>
+</header>
+
+<main class="mk-wrap">
+  <section class="mk-intro">
+    <h1>Статистика по сайтам — 3 варианта</h1>
+    <p>Сейчас приложение честно знает про сайты: статус правила, сколько IPv4-маршрутов создано, сколько поддоменов найдено пассивным DNS и сколько доменов привязано вручную, время последнего обновления DNS, а также активные TCP-соединения (из диагностики).</p>
+    <p><b>Байты трафика по сайтам сейчас не считаются</b> — для этого нужен отдельный механизм учёта пакетов. Во всех вариантах ниже показаны только наблюдаемые величины, без выдуманных «мегабайт».</p>
+    <p>Это тестовые макеты, в приложение они не входят.</p>
+  </section>
+
+  <!-- ВАРИАНТ A -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант A</span><span class="mk-vtitle">Мини-статистика прямо в строке сайта</span></div>
+    <p class="mk-vdesc">Никаких новых экранов: в строке сайта появляется компактная сводка, а по клику на «подробнее» раскрывается блок с деталями. Основной список остаётся компактным.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">ничего нового открывать не нужно</span>
+      <span class="mk-prop plus">видно в контексте конкретного сайта</span>
+      <span class="mk-prop minus">строка становится плотнее</span>
+      <span class="mk-prop minus">сводку сложно сравнивать между сайтами</span>
+    </div>
+    <div class="mk-stage">
+      <div class="mk-win" aria-label="Макет списка сайтов с мини-статистикой">
+        <div class="mk-win-bar"><span class="mk-dots"><i></i><i></i><i></i></span>BypassWay</div>
+        <div class="mk-win-body">
+          <aside class="mk-side">
+            <div class="mk-brand"><span class="mk-logo">B</span>BypassWay</div>
+            <div class="mk-nav on">Сайты</div>
+            <div class="mk-nav">Приложения</div>
+            <div class="mk-spacer"></div>
+            <div class="mk-foot-item">Пауза</div>
+            <div class="mk-foot-item">Параметры</div>
+          </aside>
+          <div class="mk-main">
+            <div class="mk-head"><h1>Сайты</h1><span class="btn">Рекомендуемые</span><span class="btn pri">+ Добавить сайт</span></div>
+            <div class="mk-rows">
+              <div class="mk-row">
+                <span class="mk-site-ico c0">Г</span>
+                <span class="mk-nm"><b>Госуслуги <span class="mk-pill">*.домен</span><span class="mk-pill">+2 связ.</span></b><small class="ok">2 IPv4 · активен · 2 соединения</small></span>
+                <span class="mk-muted">DNS 14:29</span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Подробнее" aria-label="Подробнее о сайте Госуслуги" aria-expanded="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
+              <div class="mk-row-expanded" role="region" aria-label="Подробности по сайту Госуслуги">
+                <div class="mk-kv-grid">
+                  <span>IPv4-маршрутов: <b>2</b> (напрямую)</span>
+                  <span>Найдено поддоменов: <b>1</b></span>
+                  <span>Связанных доменов: <b>2</b> (gu-st.ru, esia.gosuslugi.ru)</span>
+                  <span>Активных TCP-соединений: <b>2</b></span>
+                  <span>DNS обновлён: <b>14:29</b> · TTL 120 с</span>
+                  <span>Статус: <b style="color:var(--ok)">активен</b></span>
+                </div>
+                <span class="btn sm">Диагностика</span> <span class="btn sm">Обновить DNS</span>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c1">W</span>
+                <span class="mk-nm"><b>Wildberries <span class="mk-pill">*.домен</span><span class="mk-pill">+6 связ.</span></b><small class="ok">9 IPv4 · активен · 4 соединения</small></span>
+                <span class="mk-muted">DNS 14:31</span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Подробнее" aria-label="Подробнее о сайте Wildberries" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c2">O</span>
+                <span class="mk-nm"><b>Ozon <span class="mk-pill">*.домен</span></b><small class="ok">4 IPv4 · активен · 0 соединений</small></span>
+                <span class="mk-muted">DNS 14:28</span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Подробнее" aria-label="Подробнее о сайте Ozon" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c3">Я</span>
+                <span class="mk-nm"><b>Яндекс <span class="mk-pill">*.домен</span></b><small class="warn">3 IPv4 · 1 конфликт маршрута</small></span>
+                <span class="mk-muted">DNS 14:30</span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Подробнее" aria-label="Подробнее о сайте Яндекс" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ B -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант B</span><span class="mk-vtitle">Отдельная вкладка «Статистика» с таблицей</span></div>
+    <p class="mk-vdesc">В левом меню появляется пункт «Статистика»: сверху — сводные карточки, ниже — таблица по всем сайтам, которую можно сравнивать и сортировать (в макете — статичная).</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">всё на одном экране, легко сравнивать</span>
+      <span class="mk-prop plus">честные наблюдаемые метрики</span>
+      <span class="mk-prop minus">новый экран и пункт навигации</span>
+      <span class="mk-prop minus">часть данных обновляется по событиям, не в реальном времени</span>
+    </div>
+    <div class="mk-stage">
+      <div class="mk-win" aria-label="Макет вкладки Статистика">
+        <div class="mk-win-bar"><span class="mk-dots"><i></i><i></i><i></i></span>BypassWay</div>
+        <div class="mk-win-body">
+          <aside class="mk-side">
+            <div class="mk-brand"><span class="mk-logo">B</span>BypassWay</div>
+            <div class="mk-nav">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>Сайты
+            </div>
+            <div class="mk-nav">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Приложения
+            </div>
+            <div class="mk-nav on">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Статистика
+            </div>
+            <div class="mk-spacer"></div>
+            <div class="mk-foot-item">Пауза</div>
+            <div class="mk-foot-item">Параметры</div>
+          </aside>
+          <div class="mk-main">
+            <div class="mk-head"><h1>Статистика</h1><span class="mk-muted">обновлено 14:32</span><span class="btn sm">Обновить</span></div>
+            <div class="mk-cards">
+              <div class="mk-card"><span>Сайтов напрямую</span><b>5</b><small>из 7 правил</small></div>
+              <div class="mk-card"><span>IPv4-маршрутов</span><b>18</b><small>активных /32</small></div>
+              <div class="mk-card"><span>Найдено поддоменов</span><b>3</b><small>пассивный DNS</small></div>
+              <div class="mk-card"><span>Активных соединений</span><b>6</b><small>TCP к прямым IP</small></div>
+            </div>
+            <div class="mk-pane" style="padding:6px 10px;overflow:auto">
+              <table class="mk-table">
+                <thead>
+                  <tr><th>Сайт</th><th>Статус</th><th class="r">IPv4</th><th class="r">Поддомены</th><th class="r">Связанные</th><th class="r">Соединения</th><th>DNS</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td class="mk-td-site"><b>Госуслуги</b><small>gosuslugi.ru</small></td><td><span class="mk-state">активен</span></td><td class="r">2</td><td class="r">1</td><td class="r">2</td><td class="r">2</td><td>14:29</td></tr>
+                  <tr><td class="mk-td-site"><b>Wildberries</b><small>wildberries.ru</small></td><td><span class="mk-state">активен</span></td><td class="r">9</td><td class="r">0</td><td class="r">6</td><td class="r">4</td><td>14:31</td></tr>
+                  <tr><td class="mk-td-site"><b>Ozon</b><small>ozon.ru</small></td><td><span class="mk-state">активен</span></td><td class="r">4</td><td class="r">0</td><td class="r">0</td><td class="r">0</td><td>14:28</td></tr>
+                  <tr><td class="mk-td-site"><b>Яндекс</b><small>yandex.ru</small></td><td><span class="mk-state warn">конфликт</span></td><td class="r">3</td><td class="r">2</td><td class="r">4</td><td class="r">0</td><td>14:30</td></tr>
+                  <tr><td class="mk-td-site"><b>Сбербанк</b><small>sberbank.ru</small></td><td><span class="mk-state muted">выключен</span></td><td class="r">0</td><td class="r">0</td><td class="r">2</td><td class="r">0</td><td>14:27</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="mk-disclaimer"><b>Трафик в байтах не измеряется.</b> Показаны только наблюдаемые маршруты, найденные домены и активные TCP-соединения. Для точного учёта объёма нужен отдельный механизм подсчёта пакетов.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ C -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант C</span><span class="mk-vtitle">Панель «Сейчас напрямую»: карточки и полосы маршрутов</span></div>
+    <p class="mk-vdesc">Вверху списка сайтов — сворачиваемая панель-сводка: сколько правил активно, сколько маршрутов и соединений, и небольшие полосы по сайтам. Важно: полосы показывают количество IPv4-маршрутов, а не объём трафика.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">наглядно видно, что сайт реально получил маршруты</span>
+      <span class="mk-prop plus">ощущение живого мониторинга без новых экранов</span>
+      <span class="mk-prop minus">полосы легко принять за объём трафика</span>
+      <span class="mk-prop minus">нужно регулярно обновлять статусы в фоне</span>
+    </div>
+    <div class="mk-stage">
+      <div class="mk-win" aria-label="Макет панели Сейчас напрямую">
+        <div class="mk-win-bar"><span class="mk-dots"><i></i><i></i><i></i></span>BypassWay</div>
+        <div class="mk-win-body tall">
+          <aside class="mk-side">
+            <div class="mk-brand"><span class="mk-logo">B</span>BypassWay</div>
+            <div class="mk-nav on">Сайты</div>
+            <div class="mk-nav">Приложения</div>
+            <div class="mk-spacer"></div>
+            <div class="mk-foot-item">Пауза</div>
+            <div class="mk-foot-item">Параметры</div>
+          </aside>
+          <div class="mk-main">
+            <div class="mk-head"><h1>Сайты</h1><span class="btn">Рекомендуемые</span><span class="btn pri">+ Добавить сайт</span></div>
+            <div class="mk-live-banner" role="status">
+              <span class="mk-pulse" aria-hidden="true"></span>
+              <span><b>Сейчас напрямую:</b> 5 сайтов и 2 приложения · 18 маршрутов · 6 активных TCP-соединений</span>
+            </div>
+            <div class="mk-pane" style="padding:12px 14px;margin-bottom:12px">
+              <div class="mk-collapse-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                Что идёт напрямую сейчас
+                <span class="mk-muted" style="font-weight:400;margin-left:auto">маршруты (IP), не трафик</span>
+              </div>
+              <div class="mk-bars">
+                <div class="mk-bar-row"><span class="mk-bar-name">Wildberries</span><span class="mk-bar"><i style="width:100%"></i></span><span class="mk-bar-val">9 IP</span></div>
+                <div class="mk-bar-row"><span class="mk-bar-name">Ozon</span><span class="mk-bar"><i style="width:44%"></i></span><span class="mk-bar-val">4 IP</span></div>
+                <div class="mk-bar-row"><span class="mk-bar-name">Яндекс</span><span class="mk-bar"><i style="width:33%"></i></span><span class="mk-bar-val">3 IP</span></div>
+                <div class="mk-bar-row"><span class="mk-bar-name">Госуслуги</span><span class="mk-bar"><i style="width:22%"></i></span><span class="mk-bar-val">2 IP</span></div>
+              </div>
+              <div class="mk-muted" style="margin-top:9px">Найдено поддоменов: 3 · Связанных доменов: 8 · DNS обновлён 14:31</div>
+            </div>
+            <div class="mk-rows">
+              <div class="mk-row">
+                <span class="mk-site-ico c0">Г</span>
+                <span class="mk-nm"><b>Госуслуги <span class="mk-pill">*.домен</span><span class="mk-pill">+2 связ.</span></b><small class="ok">2 IPv4 · активен · 2 соединения</small></span>
+                <span class="mk-switch"></span>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c1">W</span>
+                <span class="mk-nm"><b>Wildberries <span class="mk-pill">*.домен</span><span class="mk-pill">+6 связ.</span></b><small class="ok">9 IPv4 · активен · 4 соединения</small></span>
+                <span class="mk-switch"></span>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c2">O</span>
+                <span class="mk-nm"><b>Ozon <span class="mk-pill">*.домен</span></b><small class="ok">4 IPv4 · активен · 0 соединений</small></span>
+                <span class="mk-switch"></span>
+              </div>
+            </div>
+            <div class="mk-disclaimer"><b>Честная подпись:</b> полосы и счётчики показывают маршруты и соединения, а не мегабайты. Реальный учёт трафика по сайтам — отдельная задача (нужен подсчёт пакетов) и в этот макет не входит.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="mk-summary">
+    <b>Что выбрать:</b> A — если хочется «просто чтобы было видно» без новых экранов; B — если нужен полноценный обзор и сравнение сайтов; C — если важнее наглядность и ощущение живого мониторинга. Любой вариант можно начать с наблюдаемых метрик, а реальный учёт трафика добавить позже отдельно.
+  </div>
+</main>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("mkTheme");
+  function applyTheme() { themeBtn.textContent = root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"; }
+  themeBtn.addEventListener("click", () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; applyTheme(); });
+  applyTheme();
+})();
+</script>
+</body>
+</html>

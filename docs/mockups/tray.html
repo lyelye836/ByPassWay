@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BypassWay — макеты: Трей</title>
+<link rel="stylesheet" href="../../src/bypassway/ui/style.css">
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body class="mk-body">
+<header class="mk-bar">
+  <a class="mk-back" href="index.html">← Все макеты</a>
+  <div class="mk-bar-title"><b>BypassWay</b> · макеты · Трей</div>
+  <button class="btn sm" id="mkTheme" type="button">Тёмная тема</button>
+</header>
+
+<main class="mk-wrap">
+  <section class="mk-intro">
+    <h1>Трей: 3 варианта</h1>
+    <p>Сейчас клик по иконке в трее открывает компактную карточку: «Открыть BypassWay», «Пауза для всех сайтов и приложений», «Обновить DNS», «Выйти». Ниже — как это меню может выглядеть, если добавить статус, счётчики и предупреждения.</p>
+    <p>Это тестовые макеты, в приложение они не входят. В варианте B переключатель «Пауза» кликабелен.</p>
+    <div class="mk-icon-states" aria-label="Возможные состояния иконки в трее">
+      <strong style="color:var(--tx);font-weight:600">Состояния иконки:</strong>
+      <span class="mk-icon-state"><span class="mk-tray-app-icon">B</span> Активно</span>
+      <span class="mk-icon-state"><span class="mk-tray-app-icon paused">B</span> Пауза</span>
+      <span class="mk-icon-state"><span class="mk-tray-app-icon paused">B</span> Внимание</span>
+      <span class="mk-icon-state"><span class="mk-tray-app-icon error">B</span> Ошибка</span>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ A -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант A</span><span class="mk-vtitle">Компактное меню + строка статуса</span></div>
+    <p class="mk-vdesc">Минимальная эволюция текущей карточки: тот же набор действий, но в шапке появляется статус, а под ним — короткая сводка «сайтов / приложений / маршрутов».</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">знакомо, почти ничего не меняется</span>
+      <span class="mk-prop plus">статус виден сразу, без открытия окна</span>
+      <span class="mk-prop minus">сводка статична, без живых счётчиков</span>
+      <span class="mk-prop minus">кроме статуса — только действия</span>
+    </div>
+    <div class="mk-stage tray-stage">
+      <div class="mk-desktop">
+        <div class="mk-tray-area">
+          <div>
+            <div class="mk-popup" role="dialog" aria-label="Меню трея, вариант A">
+              <div class="mk-popup-head">
+                <span class="mk-logo">B</span>
+                <span class="mk-popup-title">BypassWay</span>
+                <span class="mk-status-pill">Активно</span>
+              </div>
+              <div class="mk-popup-sub">Сайтов: 5 · Приложений: 2 · Маршрутов: 14</div>
+              <div class="mk-sep"></div>
+              <button class="mk-menu-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Открыть BypassWay</button>
+              <button class="mk-menu-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>Пауза для всех сайтов и приложений</button>
+              <button class="mk-menu-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>Обновить DNS</button>
+              <div class="mk-sep"></div>
+              <button class="mk-menu-btn danger" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>Выйти</button>
+              <div class="mk-popup-foot"><span>Прямых правил: 7</span><span>v0.1.5.4</span></div>
+            </div>
+            <div class="mk-tooltip-demo" style="display:inline-block">BypassWay · сайтов: 5, прилож.: 2</div>
+          </div>
+        </div>
+        <div class="mk-taskbar">
+          <span class="mk-tray-icons"><i></i><i></i><i></i></span>
+          <span class="mk-tray-app-icon" title="BypassWay">B</span>
+          <span>14:32<br>21.12.2026</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ B -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант B</span><span class="mk-vtitle">Живая панель: пауза-переключатель, счётчики и активные правила</span></div>
+    <p class="mk-vdesc">Карточка чуть выше: сверху статус и счётчики, затем переключатель паузы и список активных правил (до 3–4 строк с прокруткой), внизу — быстрые действия.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">состояние и активные правила видны сразу</span>
+      <span class="mk-prop plus">пауза в один клик, без подтверждений</span>
+      <span class="mk-prop minus">карточка выше и заметнее</span>
+      <span class="mk-prop minus">длинный список правил нужно ограничивать</span>
+    </div>
+    <div class="mk-stage tray-stage">
+      <div class="mk-desktop">
+        <div class="mk-tray-area">
+          <div>
+            <div class="mk-popup" id="trayB" role="dialog" aria-label="Меню трея, вариант B">
+              <div class="mk-popup-head">
+                <span class="mk-logo">B</span>
+                <span class="mk-popup-title">BypassWay</span>
+                <span class="mk-status-pill" id="trayBStatus">Активно</span>
+              </div>
+              <div class="mk-popup-sub" id="trayBSub">Трафик к выбранным правилам идёт напрямую, мимо VPN</div>
+              <div class="mk-popup-stats">
+                <div class="mk-stat"><b>5</b><span>сайтов</span></div>
+                <div class="mk-stat"><b>2</b><span>приложения</span></div>
+                <div class="mk-stat"><b id="trayBRoutes">14</b><span>маршрутов</span></div>
+              </div>
+              <div class="mk-toggle-row">
+                <div class="mk-grow"><b id="trayBToggleLabel">Правила работают</b><small id="trayBToggleHint">Нажмите, чтобы поставить всё на паузу</small></div>
+                <button class="mk-toggle" id="trayBToggle" type="button" role="switch" aria-checked="false" aria-label="Пауза"></button>
+              </div>
+              <div class="mk-tray-list" id="trayBList">
+                <div class="mk-tray-item"><span class="mk-dot"></span><span class="mk-tname">Госуслуги</span><span class="mk-tmeta">2 IP</span></div>
+                <div class="mk-tray-item"><span class="mk-dot"></span><span class="mk-tname">Wildberries</span><span class="mk-tmeta">6 IP</span></div>
+                <div class="mk-tray-item"><span class="mk-dot"></span><span class="mk-tname">Ozon</span><span class="mk-tmeta">4 IP</span></div>
+                <div class="mk-tray-item"><span class="mk-dot"></span><span class="mk-tname">Telegram.exe</span><span class="mk-tmeta">приложение</span></div>
+              </div>
+              <div class="mk-popup-foot">
+                <button class="mk-menu-btn" type="button" style="width:auto;margin:0;padding:0 8px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Открыть</button>
+                <button class="mk-menu-btn" type="button" style="width:auto;margin:0;padding:0 8px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>DNS</button>
+                <button class="mk-menu-btn danger" type="button" style="width:auto;margin:0;padding:0 8px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>Выйти</button>
+              </div>
+            </div>
+            <div class="mk-tooltip-demo" id="trayBTooltip" style="display:inline-block">BypassWay · сайтов: 5, прилож.: 2</div>
+          </div>
+        </div>
+        <div class="mk-taskbar">
+          <span class="mk-tray-icons"><i></i><i></i><i></i></span>
+          <span class="mk-tray-app-icon" id="trayBIcon" title="BypassWay">B</span>
+          <span>14:32<br>21.12.2026</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ C -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант C</span><span class="mk-vtitle">Панель здоровья: предупреждения и быстрый доступ к диагностике</span></div>
+    <p class="mk-vdesc">Если что-то пошло не так (конфликт маршрута, ошибка DNS, частичная пауза), иконка и карточка показывают предупреждение с кнопкой «Открыть диагностику» — не нужно сначала открывать окно и искать сайт.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">проблемы видны из трея сразу</span>
+      <span class="mk-prop plus">меньше кликов до диагностики</span>
+      <span class="mk-prop minus">нужны данные о здоровье из фоновых потоков</span>
+      <span class="mk-prop minus">риск ложной тревоги при кратковременном сбое</span>
+    </div>
+    <div class="mk-stage tray-stage">
+      <div class="mk-desktop">
+        <div class="mk-tray-area">
+          <div>
+            <div class="mk-popup" role="dialog" aria-label="Меню трея, вариант C">
+              <div class="mk-popup-head">
+                <span class="mk-logo">B</span>
+                <span class="mk-popup-title">BypassWay</span>
+                <span class="mk-status-pill warn">Внимание</span>
+              </div>
+              <div class="mk-popup-sub">Прямые правила работают, но есть замечания</div>
+              <div class="mk-note" style="margin:0 12px 10px" role="note">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.5 17.5A2 2 0 0 0 4.2 20.5h15.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+                <span><b style="color:var(--tx)">Ozon:</b> маршрут 151.101.1.69 занят другим интерфейсом. Трафик может идти через VPN.</span>
+              </div>
+              <div class="mk-popup-stats">
+                <div class="mk-stat"><b>7</b><span>прямых правил</span></div>
+                <div class="mk-stat"><b>14</b><span>маршрутов</span></div>
+                <div class="mk-stat"><b>2 мин</b><span>назад DNS</span></div>
+              </div>
+              <button class="mk-menu-btn" type="button" style="color:var(--ac);font-weight:600">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Открыть диагностику Ozon
+              </button>
+              <div class="mk-sep"></div>
+              <button class="mk-menu-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/></svg>Открыть BypassWay</button>
+              <button class="mk-menu-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>Пауза для всех сайтов и приложений</button>
+              <button class="mk-menu-btn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/></svg>Обновить DNS</button>
+              <div class="mk-sep"></div>
+              <button class="mk-menu-btn danger" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>Выйти</button>
+            </div>
+            <div class="mk-tooltip-demo" style="display:inline-block">BypassWay · внимание: маршрут Ozon занят</div>
+          </div>
+        </div>
+        <div class="mk-taskbar">
+          <span class="mk-tray-icons"><i></i><i></i><i></i></span>
+          <span class="mk-tray-app-icon paused" title="BypassWay">B</span>
+          <span>14:32<br>21.12.2026</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="mk-summary">
+    <b>Что выбрать:</b> A — самый дешёвый и безопасный шаг (статус + сводка); B — если хочется реально управлять паузой и видеть активные правила из трея; C — как дополнение к A/B, если важно быстро узнавать о конфликтах и ошибках. По данным макетов новый трей потребует прокинуть в него состояние правил и здоровье маршрутов, которые уже считаются в приложении.
+  </div>
+</main>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("mkTheme");
+  function applyTheme() { themeBtn.textContent = root.dataset.theme === "dark" ? "Светлая тема" : "Тёмная тема"; }
+  themeBtn.addEventListener("click", () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; applyTheme(); });
+  applyTheme();
+
+  // Вариант B: переключатель паузы.
+  const toggle = document.getElementById("trayBToggle");
+  const status = document.getElementById("trayBStatus");
+  const sub = document.getElementById("trayBSub");
+  const label = document.getElementById("trayBToggleLabel");
+  const hint = document.getElementById("trayBToggleHint");
+  const list = document.getElementById("trayBList");
+  const icon = document.getElementById("trayBIcon");
+  const tooltip = document.getElementById("trayBTooltip");
+  let paused = false;
+  toggle.addEventListener("click", () => {
+    paused = !paused;
+    toggle.classList.toggle("on", paused);
+    toggle.setAttribute("aria-checked", String(paused));
+    status.textContent = paused ? "На паузе" : "Активно";
+    status.classList.toggle("warn", paused);
+    status.classList.toggle("muted", false);
+    sub.textContent = paused ? "Прямые правила временно отключены — весь трафик идёт как обычно" : "Трафик к выбранным правилам идёт напрямую, мимо VPN";
+    label.textContent = paused ? "Правила на паузе" : "Правила работают";
+    hint.textContent = paused ? "Нажмите, чтобы вернуть правила" : "Нажмите, чтобы поставить всё на паузу";
+    list.style.opacity = paused ? "0.45" : "1";
+    icon.classList.toggle("paused", paused);
+    tooltip.textContent = paused ? "BypassWay · на паузе" : "BypassWay · сайтов: 5, прилож.: 2";
+  });
+})();
+</script>
+</body>
+</html>

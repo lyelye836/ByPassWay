@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BypassWay — макеты: Онбординг и объяснялки</title>
+<link rel="stylesheet" href="../../src/bypassway/ui/style.css">
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body class="mk-body">
+<header class="mk-bar">
+  <a class="mk-back" href="index.html">← Все макеты</a>
+  <div class="mk-bar-title"><b>BypassWay</b> · макеты · Онбординг и объяснялки</div>
+  <button class="btn sm" id="mkTheme" type="button">Тёмная тема</button>
+</header>
+
+<main class="mk-wrap">
+  <section class="mk-intro">
+    <h1>Онбординг и объяснялки — 3 варианта</h1>
+    <p>Цель одна: новый пользователь за несколько секунд понимает, что BypassWay пускает выбранные сайты и приложения мимо VPN, а всё остальное работает как обычно — и что делать дальше.</p>
+    <p>Это тестовые макеты, в приложение они не входят. Переключатель темы и шаги в варианте B кликабельны.</p>
+  </section>
+
+  <!-- ВАРИАНТ A -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант A</span><span class="mk-vtitle">Приветственное окно: всё на одном экране</span></div>
+    <p class="mk-vdesc">При первом запуске поверх списка сайтов открывается карточка из трёх шагов. Пользователь сразу видит суть, главное предупреждение про VPN и две кнопки действия.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">всё объяснение за один раз</span>
+      <span class="mk-prop plus">сразу ведёт к добавлению сайта</span>
+      <span class="mk-prop minus">много текста в одном окне</span>
+      <span class="mk-prop minus">перекрывает список при первом запуске</span>
+    </div>
+    <div class="mk-stage">
+      <div class="mk-win" aria-label="Макет окна BypassWay с приветственным окном">
+        <div class="mk-win-bar"><span class="mk-dots"><i></i><i></i><i></i></span>BypassWay</div>
+        <div class="mk-win-body">
+          <aside class="mk-side">
+            <div class="mk-brand"><span class="mk-logo">B</span>BypassWay</div>
+            <div class="mk-nav on">Сайты</div>
+            <div class="mk-nav">Приложения</div>
+            <div class="mk-spacer"></div>
+            <div class="mk-foot-item">Пауза</div>
+            <div class="mk-foot-item">Параметры</div>
+          </aside>
+          <div class="mk-main">
+            <div class="mk-head"><h1>Сайты</h1><span class="btn">Рекомендуемые</span><span class="btn pri">+ Добавить сайт</span></div>
+            <div class="mk-rows">
+              <div class="mk-row"><span class="mk-site-ico c0">Г</span><span class="mk-nm"><b>Госуслуги</b><small class="ok">2 IPv4 · активен</small></span><span class="mk-switch"></span></div>
+              <div class="mk-row"><span class="mk-site-ico c1">W</span><span class="mk-nm"><b>Wildberries</b><small class="ok">6 IPv4 · активен</small></span><span class="mk-switch"></span></div>
+              <div class="mk-row"><span class="mk-site-ico c2">O</span><span class="mk-nm"><b>Ozon</b><small class="ok">4 IPv4 · активен</small></span><span class="mk-switch"></span></div>
+            </div>
+            <div class="mk-overlay">
+              <div class="mk-modal" role="dialog" aria-label="Знакомство с BypassWay">
+                <div class="mk-modal-head">
+                  <span class="mk-eyebrow"><span class="mk-logo" style="width:18px;height:18px;border-radius:5px;font-size:9px">B</span> Первый запуск</span>
+                  <h2>Пусть нужные сайты идут напрямую</h2>
+                  <p>BypassWay направляет выбранные сайты и приложения через обычное подключение, минуя VPN. Всё остальное работает как раньше.</p>
+                </div>
+                <div class="mk-modal-body">
+                  <div class="mk-steps">
+                    <div class="mk-step-card"><span class="mk-step-num">1</span><div><b>Добавьте сайт или приложение</b><span>Например, Госуслуги или банк — из списка рекомендуемых или вручную.</span></div></div>
+                    <div class="mk-step-card"><span class="mk-step-num">2</span><div><b>Проверьте VPN</b><span>VPN должен быть запущен. Если включён Kill Switch — разрешите ему прямой трафик.</span></div></div>
+                    <div class="mk-step-card"><span class="mk-step-num">3</span><div><b>Пользуйтесь</b><span>Правило можно выключить или поставить всё на паузу в один клик.</span></div></div>
+                  </div>
+                  <div class="mk-note" role="note">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 2.5 17.5A2 2 0 0 0 4.2 20.5h15.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+                    <span>BypassWay не заменяет VPN и не блокирует трафик — он только выбирает, куда его направить.</span>
+                  </div>
+                </div>
+                <div class="mk-modal-foot">
+                  <label class="mk-check"><input type="checkbox"> Больше не показывать</label>
+                  <button class="btn" type="button">Рекомендуемые сайты</button>
+                  <button class="btn pri" type="button">Добавить сайт</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ B -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант B</span><span class="mk-vtitle">Пошаговый слайдер: один экран — одна мысль</span></div>
+    <p class="mk-vdesc">Три коротких шага с индикатором прогресса. На каждом экране только одна мысль и одна кнопка «Далее». В конце — выбор: открыть рекомендуемые или добавить сайт вручную.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">легко читается, не перегружает</span>
+      <span class="mk-prop plus">можно пропустить с любого шага</span>
+      <span class="mk-prop minus">нужно больше кликов</span>
+      <span class="mk-prop minus">часть пользователей пропустит шаги</span>
+    </div>
+    <div class="mk-stage">
+      <div class="mk-win" aria-label="Макет окна BypassWay с пошаговым слайдером">
+        <div class="mk-win-bar"><span class="mk-dots"><i></i><i></i><i></i></span>BypassWay</div>
+        <div class="mk-win-body">
+          <aside class="mk-side">
+            <div class="mk-brand"><span class="mk-logo">B</span>BypassWay</div>
+            <div class="mk-nav on">Сайты</div>
+            <div class="mk-nav">Приложения</div>
+            <div class="mk-spacer"></div>
+            <div class="mk-foot-item">Пауза</div>
+            <div class="mk-foot-item">Параметры</div>
+          </aside>
+          <div class="mk-main">
+            <div class="mk-head"><h1>Сайты</h1><span class="btn">Рекомендуемые</span><span class="btn pri">+ Добавить сайт</span></div>
+            <div class="mk-overlay">
+              <div class="mk-modal mk-wizard" role="dialog" aria-label="Знакомство с BypassWay по шагам">
+                <div class="mk-wizard-top">
+                  <div class="mk-dots" aria-hidden="true"><i class="on" data-dot="0"></i><i data-dot="1"></i><i data-dot="2"></i></div>
+                  <span class="mk-muted" id="wizCounter">Шаг 1 из 3</span>
+                </div>
+
+                <div class="mk-wizard-step on" data-step="0">
+                  <h2>Что делает BypassWay?</h2>
+                  <p>Выбранные сайты и приложения идут через обычное подключение напрямую, а всё остальное — как обычно, через VPN.</p>
+                  <div class="mk-illustration">
+                    <div class="mk-lanes">
+                      <div class="mk-lane direct"><b>Напрямую</b><span class="mk-arrow">←</span><span class="mk-chip-demo"><em></em>Госуслуги</span><span class="mk-chip-demo"><em></em>Wildberries</span><span class="mk-chip-demo"><em></em>Банк</span></div>
+                      <div class="mk-lane vpn"><b>Через VPN</b><span class="mk-arrow">←</span><span class="mk-chip-demo">Остальные сайты</span><span class="mk-chip-demo">и приложения</span></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mk-wizard-step" data-step="1">
+                  <h2>Проверьте VPN и Kill Switch</h2>
+                  <p>BypassWay работает поверх вашего VPN. Если VPN-клиент включает строгий Kill Switch, он может блокировать и прямые соединения.</p>
+                  <div class="mk-steps" style="margin-top:14px">
+                    <div class="mk-step-card"><span class="mk-step-num">1</span><div><b>VPN запущен</b><span>Обычный туннель продолжает работать для всего остального трафика.</span></div></div>
+                    <div class="mk-step-card"><span class="mk-step-num">2</span><div><b>Kill Switch не мешает</b><span>Выключите его или разрешите прямой трафик на физический шлюз.</span></div></div>
+                  </div>
+                </div>
+
+                <div class="mk-wizard-step" data-step="2">
+                  <h2>Готово — добавьте первый сайт</h2>
+                  <p>Начните с готового списка популярных сервисов или введите домен вручную. Правило сразу появится в списке и его можно будет выключить в любой момент.</p>
+                  <div class="mk-note" role="note">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/></svg>
+                    <span>Если сайт грузится не полностью, откройте «Диагностика → Найти связанные домены» — часть ресурсов может жить на других доменах.</span>
+                  </div>
+                </div>
+
+                <div class="mk-wizard-foot">
+                  <button class="mk-link-btn" type="button" data-wiz="skip">Пропустить</button>
+                  <span class="mk-spacer"></span>
+                  <button class="btn" type="button" data-wiz="back">Назад</button>
+                  <button class="btn pri" type="button" data-wiz="next" id="wizNext">Далее</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ВАРИАНТ C -->
+  <section class="mk-variant">
+    <div class="mk-vhead"><span class="mk-tag">Вариант C</span><span class="mk-vtitle">Ненавязчивые подсказки прямо в интерфейсе</span></div>
+    <p class="mk-vdesc">Без модального окна: вверху списка сайтов — короткая строка-пояснение, под ней раскрывающийся блок «Как это работает» с частыми вопросами. Его можно закрыть или открыть позже.</p>
+    <div class="mk-props">
+      <span class="mk-prop plus">не мешает и не блокирует работу</span>
+      <span class="mk-prop plus">объяснение можно перечитать позже</span>
+      <span class="mk-prop minus">менее заметно на первом запуске</span>
+      <span class="mk-prop minus">занимает место в основном экране</span>
+    </div>
+    <div class="mk-stage">
+      <div class="mk-win" aria-label="Макет окна BypassWay с подсказками на странице сайтов">
+        <div class="mk-win-bar"><span class="mk-dots"><i></i><i></i><i></i></span>BypassWay</div>
+        <div class="mk-win-body tall">
+          <aside class="mk-side">
+            <div class="mk-brand"><span class="mk-logo">B</span>BypassWay</div>
+            <div class="mk-nav on">Сайты</div>
+            <div class="mk-nav">Приложения</div>
+            <div class="mk-spacer"></div>
+            <div class="mk-foot-item">Пауза</div>
+            <div class="mk-foot-item">Параметры</div>
+          </aside>
+          <div class="mk-main">
+            <div class="mk-head">
+              <h1>Сайты</h1>
+              <button class="mk-ibtn" type="button" title="Как это работает" aria-label="Как это работает">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4.5 1.5c-.8.6-2 1-2 2.5"/><path d="M12 17h.01"/></svg>
+              </button>
+              <span class="btn sm">Рекомендуемые</span>
+              <span class="btn pri sm">+ Добавить сайт</span>
+            </div>
+
+            <div class="mk-banner" role="note">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01"/><path d="M11 12h1v4h1"/></svg>
+              <div class="mk-grow"><b>Сайты из списка идут напрямую, мимо VPN.</b> Остальной трафик — как обычно. Включите переключатель у нужного сайта, чтобы правило заработало.</div>
+              <div class="mk-banner-actions"><button class="mk-ibtn" type="button" title="Скрыть" aria-label="Скрыть подсказку">×</button></div>
+            </div>
+
+            <details class="mk-faq" open>
+              <summary>Как это работает и что важно знать</summary>
+              <div class="mk-faq-body">
+                <div>
+                  <div class="mk-faq-q">Что значит «напрямую»?</div>
+                  <div class="mk-faq-a">Трафик к сайту идёт через обычное подключение (физический адаптер), не заходя в VPN-туннель. VPN при этом продолжает работать для всего остального.</div>
+                </div>
+                <div>
+                  <div class="mk-faq-q">Почему сайт может грузиться не полностью?</div>
+                  <div class="mk-faq-a">Часть картинок, скриптов или API сайт берёт с других доменов. Откройте «Диагностика → Найти связанные домены», чтобы найти их и добавить. Браузеры с шифрованным DNS (DoH) могут скрывать поддомены от автоопределения.</div>
+                </div>
+                <div>
+                  <div class="mk-faq-q">Нужно ли выключать VPN?</div>
+                  <div class="mk-faq-a">Нет. Но если в VPN включён строгий Kill Switch, он может блокировать прямые соединения — разрешите их в настройках VPN.</div>
+                </div>
+              </div>
+            </details>
+
+            <div class="mk-rows">
+              <div class="mk-row">
+                <span class="mk-site-ico c0">Г</span>
+                <span class="mk-nm"><b>Госуслуги <span class="mk-pill">*.домен</span><span class="mk-pill">+2 связ.</span></b><small class="ok">2 IPv4 · активен</small></span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Настройки сайта" aria-label="Настройки сайта"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c1">W</span>
+                <span class="mk-nm"><b>Wildberries <span class="mk-pill">*.домен</span><span class="mk-pill">+6 связ.</span></b><small class="ok">6 IPv4 · активен</small></span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Настройки сайта" aria-label="Настройки сайта"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+              </div>
+              <div class="mk-row">
+                <span class="mk-site-ico c3">O</span>
+                <span class="mk-nm"><b>Ozon <span class="mk-pill">*.домен</span></b><small class="ok">4 IPv4 · активен</small></span>
+                <span class="mk-switch"></span>
+                <button class="mk-ibtn" type="button" title="Настройки сайта" aria-label="Настройки сайта"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="mk-summary">
+    <b>Что выбрать:</b> вариант A — быстрый понятный старт «за один экран»; вариант B — если хочется меньше текста на экран; вариант C — как постоянная справка, которую можно комбинировать с A или B.
+  </div>
+</main>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  const themeBtn = document.getElementById("mkTheme");
+  function applyTheme() {
+    const dark = root.dataset.theme === "dark";
+    themeBtn.textContent = dark ? "Светлая тема" : "Тёмная тема";
+  }
+  themeBtn.addEventListener("click", () => {
+    root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme();
+  });
+  applyTheme();
+
+  // Вариант B: шаги слайдера.
+  let step = 0;
+  const steps = Array.from(document.querySelectorAll(".mk-wizard-step"));
+  const dots = Array.from(document.querySelectorAll("[data-dot]"));
+  const counter = document.getElementById("wizCounter");
+  const nextBtn = document.getElementById("wizNext");
+  const backBtn = document.querySelector('[data-wiz="back"]');
+  function paintStep() {
+    steps.forEach((el, i) => el.classList.toggle("on", i === step));
+    dots.forEach((el, i) => el.classList.toggle("on", i === step));
+    counter.textContent = "Шаг " + (step + 1) + " из " + steps.length;
+    backBtn.disabled = step === 0;
+    nextBtn.textContent = step === steps.length - 1 ? "Добавить сайт" : "Далее";
+  }
+  nextBtn.addEventListener("click", () => { if (step < steps.length - 1) { step += 1; paintStep(); } });
+  backBtn.addEventListener("click", () => { if (step > 0) { step -= 1; paintStep(); } });
+  document.querySelector('[data-wiz="skip"]').addEventListener("click", () => { step = steps.length - 1; paintStep(); });
+  paintStep();
+})();
+</script>
+</body>
+</html>
