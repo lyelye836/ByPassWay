@@ -55,7 +55,7 @@ class _FakeDivert:
         raise OSError("closed")
 
 
-def _make_bridge(tmp_path: Path) -> Bridge:
+def _make_bridge(tmp_path: Path, **kwargs) -> Bridge:
     store = ConfigStore(data_dir=tmp_path)
     snap = NetworkSnapshot(
         gateway="192.168.1.1",
@@ -100,6 +100,7 @@ def _make_bridge(tmp_path: Path) -> Bridge:
             "active_connections": [],
             "warnings": [],
         },
+        **kwargs,
     )
 
 
@@ -112,6 +113,8 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
     assert initial["state"]["sites"] == []
     assert initial["state"]["network"]["gateway"] == "192.168.1.1"
     assert initial["state"]["network"]["adapter"] == "Wi-Fi"
+    assert initial["state"]["recommended"]
+    assert initial["state"]["recommended_catalog_version"]
 
     res = bridge.add_site("https://www.yandex.ru/", "direct")
     assert res["ok"] is True
@@ -141,6 +144,59 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
     themed = bridge.set_theme("dark")
     assert themed["ok"] is True
     assert themed["state"]["theme"] == "dark"
+
+
+def test_bridge_logs_copy_and_export(tmp_path: Path) -> None:
+    copied: list[str] = []
+    bridge = _make_bridge(tmp_path, clipboard_writer=copied.append)
+    bridge._store.append_log("error", "boom")
+    bridge._store.append_log("warn", "dns warning")
+
+    res = bridge.copy_logs("warn")
+    assert res == {"ok": True, "copied": True, "count": 1}
+    assert len(copied) == 1
+    assert copied[0].endswith("\twarn\tdns warning")
+    assert "\terror\t" not in copied[0]
+
+    # No entries for this tab: do not touch the clipboard.
+    empty_res = bridge.copy_logs("action")
+    assert empty_res == {"ok": True, "copied": False, "count": 0, "empty": True}
+    assert len(copied) == 1
+
+    class _FakeSaveWindow:
+        def __init__(self, result):
+            self.result = result
+            self.calls: list[dict] = []
+
+        def create_file_dialog(self, dialog_type, **kwargs):
+            self.calls.append(kwargs)
+            return self.result
+
+    chosen = tmp_path / "saved-log"  # no suffix: must get .txt
+    window = _FakeSaveWindow([str(chosen)])
+    bridge.attach_window(window)
+    exp = bridge.export_logs("error")
+    assert exp["ok"] is True and exp["saved"] is True and exp["count"] == 1
+    assert window.calls[0]["save_filename"] == "bypassway-log-error.txt"
+    written = Path(exp["path"])
+    assert written == tmp_path / "saved-log.txt"
+    assert written.read_text(encoding="utf-8").endswith("\terror\tboom")
+    assert "\twarn\t" not in written.read_text(encoding="utf-8")
+
+    # Cancel returns saved=False; invalid level fails closed.
+    window.result = None
+    assert bridge.export_logs() == {"ok": True, "saved": False}
+    assert bridge.copy_logs("bogus")["ok"] is False
+    assert bridge.export_logs("bogus")["ok"] is False
+
+    # Empty log: neither copy nor export opens a dialog.
+    empty_dir = tmp_path / "empty_logs"
+    empty_dir.mkdir()
+    empty_bridge = _make_bridge(empty_dir, clipboard_writer=copied.append)
+    empty_bridge.attach_window(_FakeSaveWindow([str(tmp_path / "never.txt")]))
+    assert empty_bridge.copy_logs() == {"ok": True, "copied": False, "count": 0, "empty": True}
+    assert empty_bridge.export_logs() == {"ok": True, "saved": False, "empty": True}
+    assert len(copied) == 1
 
 
 def test_bridge_recommended_batch_dedupes_subdomains(tmp_path: Path) -> None:

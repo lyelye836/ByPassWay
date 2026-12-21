@@ -2,6 +2,14 @@
 
 ## Русский
 
+### 0.1.5.4 — 2026-12-21
+
+- GitHub Actions в release-workflow обновлены до версий на Node 24 (`checkout` v7.0.1, `setup-python` v7.1.0, `attest-build-provenance` v4.2.2, `action-gh-release` v3.1.0), а Inno Setup ставится зафиксированной версии 6.7.4 с проверкой SHA-256 (вместо `choco install innosetup` без версии).
+- `pywebview` зафиксирован диапазоном `>=6.0,<7`: проверено на 6.2.1 (полный набор тестов + дымовой запуск окна WebView2: создание окна, `evaluate_js`, файловые диалоги, события, доступ к контролу для трея).
+- Журнал: кнопка «Копировать» копирует записи активной вкладки в буфер обмена, «Сохранить» сохраняет их в `.txt` через диалог; пустой журнал не открывает диалог, ошибки сохранения показываются в UI.
+- Рекомендуемые сайты вынесены из кода в версионируемый `src/bypassway/data/recommended_sites.json` (схема v1, версия каталога, строгая проверка групп/дублей/доменов); каталог упакован в сборку, версия показывается в окне «Рекомендуемые сайты».
+- Тестовые HTML-макеты идей (онбординг, трей, статистика по сайтам) добавлены в `docs/mockups/` и в сборку не входят.
+
 ### 0.1.5.3 — 2026-12-13
 
 - Исправлен запуск автообновления установленной версии: скрытый PowerShell-помощник с `CREATE_BREAKAWAY_FROM_JOB` ждёт завершения BypassWay и только потом запускает Setup; если помощник не стартовал, используется прямой запуск установщика, затем `ShellExecuteW` и видимый запуск, а при отказе всех способов ошибка показывается в интерфейсе, и приложение не закрывается.
@@ -73,6 +81,14 @@
 ---
 
 ## English
+
+### 0.1.5.4 — 2026-12-21
+
+- Release-workflow GitHub Actions updated to Node 24 versions (`checkout` v7.0.1, `setup-python` v7.1.0, `attest-build-provenance` v4.2.2, `action-gh-release` v3.1.0); Inno Setup is now installed at a pinned 6.7.4 with SHA-256 verification instead of unpinned `choco install innosetup`.
+- `pywebview` is pinned to `>=6.0,<7` and verified on 6.2.1 (full test suite plus a WebView2 window smoke run: window creation, `evaluate_js`, file dialogs, events, tray control access).
+- Logs: "Copy" copies the active tab into the clipboard, "Save" writes it to a `.txt` file via a dialog; an empty log opens no dialog and save errors are shown in the UI.
+- Recommended sites moved out of code into the versioned `src/bypassway/data/recommended_sites.json` (schema v1, catalog version, strict validation of groups/duplicates/domains); the catalog is packaged into builds and its version is shown in the "Recommended sites" dialog.
+- Test HTML mockups of ideas (onboarding, tray, per-site stats) added under `docs/mockups/`; they are not part of the build.
 
 ### 0.1.5.3 — 2026-12-13
 

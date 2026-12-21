@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Callable
 import xml.etree.ElementTree as ET
 
@@ -28,6 +29,65 @@ def is_admin() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except AttributeError:
         return False
+
+
+def set_clipboard_text(text: str) -> None:
+    """Copy Unicode text to the Windows clipboard (CF_UNICODETEXT)."""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    except (AttributeError, OSError) as exc:
+        raise OSError("Буфер обмена недоступен") from exc
+
+    cf_unicodetext = 13
+    gmem_moveable = 0x0002
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.EmptyClipboard.restype = wintypes.BOOL
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.CloseClipboard.restype = wintypes.BOOL
+    kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+    payload = (text + "\x00").encode("utf-16-le")
+    handle = kernel32.GlobalAlloc(gmem_moveable, len(payload))
+    if not handle:
+        raise OSError("Не удалось выделить память для буфера обмена")
+    try:
+        pointer = kernel32.GlobalLock(handle)
+        if not pointer:
+            raise OSError("Не удалось заблокировать память буфера обмена")
+        try:
+            ctypes.memmove(pointer, payload, len(payload))
+        finally:
+            kernel32.GlobalUnlock(handle)
+
+        opened = False
+        for _ in range(5):
+            if user32.OpenClipboard(None):
+                opened = True
+                break
+            time.sleep(0.03)
+        if not opened:
+            raise OSError("Буфер обмена занят другим приложением")
+        try:
+            if not user32.EmptyClipboard():
+                raise OSError("Не удалось очистить буфер обмена")
+            if not user32.SetClipboardData(cf_unicodetext, handle):
+                raise OSError("Не удалось записать текст в буфер обмена")
+            handle = None  # ownership transferred to the clipboard
+        finally:
+            user32.CloseClipboard()
+    finally:
+        if handle:
+            kernel32.GlobalFree(handle)
 
 
 def build_launch_command(

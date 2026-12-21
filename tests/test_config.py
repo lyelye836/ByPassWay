@@ -229,6 +229,32 @@ def test_config_handles_invalid_utf8_empty_and_non_dict_json(tmp_path: Path) -> 
     assert list(d3.glob("config.corrupt-*.json"))
 
 
+def test_format_logs_text_and_count_filter_by_level(tmp_path: Path) -> None:
+    store = ConfigStore(data_dir=tmp_path)
+    store.append_log("error", "failure")
+    store.append_log("warn", "warning")
+    store.append_log("action", "ok")
+
+    all_text = store.format_logs_text()
+    assert len(all_text.splitlines()) == 3
+    assert store.count_logs() == 3
+
+    warn_lines = store.format_logs_text("warn").splitlines()
+    assert len(warn_lines) == 1
+    assert warn_lines[0].endswith("\twarn\twarning")
+    snapshot_text, snapshot_count = store.format_logs_text_and_count("warn")
+    assert snapshot_count == 1
+    assert snapshot_text == warn_lines[0]
+    assert store.count_logs("warn") == 1
+    assert store.count_logs("error") == 1
+    assert store.format_logs_text("action").endswith("\taction\tok")
+
+    with pytest.raises(ValueError):
+        store.format_logs_text("unknown")
+    with pytest.raises(ValueError):
+        store.count_logs("unknown")
+
+
 def test_config_persists_and_sanitizes_paused_flag(tmp_path: Path) -> None:
     import json
 

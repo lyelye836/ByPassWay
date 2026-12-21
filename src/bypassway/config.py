@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
+import warnings
 import threading
 import time
 from urllib.parse import urlsplit
@@ -19,136 +21,6 @@ VALID_LOG_LEVELS = ("action", "warn", "error")
 MAX_LOG_ENTRIES = 500
 
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-
-RECOMMENDED_SITES: list[dict[str, object]] = [
-    {
-        "group": "Государство",
-        "sites": [
-            {"name": "Госуслуги", "domain": "gosuslugi.ru"},
-            {"name": "mos.ru", "domain": "mos.ru"},
-            {"name": "ФНС", "domain": "nalog.gov.ru"},
-            {"name": "ЕМИАС", "domain": "emias.info"},
-            {"name": "Почта России", "domain": "pochta.ru"},
-            {"name": "РЖД", "domain": "rzd.ru"},
-            {"name": "Кремль", "domain": "kremlin.ru"},
-            {"name": "Правовой портал", "domain": "pravo.gov.ru"},
-            {"name": "Портал НПА", "domain": "regulation.gov.ru"},
-        ],
-    },
-    {
-        "group": "Банки и платежи",
-        "sites": [
-            {"name": "Сбер", "domain": "sberbank.ru"},
-            {"name": "Т-Банк", "domain": "tbank.ru"},
-            {"name": "ВТБ", "domain": "vtb.ru"},
-            {"name": "Альфа-Банк", "domain": "alfabank.ru"},
-            {"name": "Газпромбанк", "domain": "gazprombank.ru"},
-            {"name": "Райффайзен", "domain": "raiffeisen.ru"},
-            {"name": "ПСБ", "domain": "psbank.ru"},
-            {"name": "МИР", "domain": "mironline.ru"},
-        ],
-    },
-    {
-        "group": "Маркетплейсы",
-        "sites": [
-            {"name": "Ozon", "domain": "ozon.ru"},
-            {"name": "Wildberries", "domain": "wildberries.ru"},
-            {"name": "Авито", "domain": "avito.ru"},
-            {"name": "Яндекс Маркет", "domain": "market.yandex.ru"},
-            {"name": "МегаМаркет", "domain": "megamarket.ru"},
-            {"name": "Lamoda", "domain": "lamoda.ru"},
-            {"name": "DNS", "domain": "dns-shop.ru"},
-            {"name": "Детский мир", "domain": "detmir.ru"},
-            {"name": "Золотое яблоко", "domain": "goldapple.ru"},
-            {"name": "ВсеИнструменты", "domain": "vseinstrumenty.ru"},
-        ],
-    },
-    {
-        "group": "Доставка и продукты",
-        "sites": [
-            {"name": "Самокат", "domain": "samokat.ru"},
-            {"name": "Яндекс Лавка", "domain": "lavka.yandex.ru"},
-            {"name": "Пятёрочка", "domain": "5ka.ru"},
-            {"name": "Чижик", "domain": "chizhik.club"},
-            {"name": "Лента", "domain": "lenta.com"},
-            {"name": "Магнит", "domain": "magnit.ru"},
-            {"name": "Дикси", "domain": "dixy.ru"},
-            {"name": "ВкусВилл", "domain": "vkusvill.ru"},
-        ],
-    },
-    {
-        "group": "Кино, музыка, книги",
-        "sites": [
-            {"name": "Кинопоиск", "domain": "kinopoisk.ru"},
-            {"name": "Иви", "domain": "ivi.ru"},
-            {"name": "Okko", "domain": "okko.tv"},
-            {"name": "Wink", "domain": "wink.ru"},
-            {"name": "START", "domain": "start.ru"},
-            {"name": "Kion", "domain": "kion.ru"},
-            {"name": "Premier", "domain": "premier.one"},
-            {"name": "more.tv", "domain": "more.tv"},
-            {"name": "Литрес", "domain": "litres.ru"},
-        ],
-    },
-    {
-        "group": "Соцсети и сервисы",
-        "sites": [
-            {"name": "ВКонтакте", "domain": "vk.com"},
-            {"name": "Одноклассники", "domain": "ok.ru"},
-            {"name": "Mail.ru", "domain": "mail.ru"},
-            {"name": "MAX", "domain": "max.ru"},
-            {"name": "RuStore", "domain": "rustore.ru"},
-            {"name": "Rutube", "domain": "rutube.ru"},
-            {"name": "VK Видео", "domain": "vkvideo.ru"},
-            {"name": "Яндекс", "domain": "yandex.ru"},
-        ],
-    },
-    {
-        "group": "Связь",
-        "sites": [
-            {"name": "МТС", "domain": "mts.ru"},
-            {"name": "МегаФон", "domain": "megafon.ru"},
-            {"name": "Билайн", "domain": "beeline.ru"},
-            {"name": "Т2", "domain": "t2.ru"},
-            {"name": "Ростелеком", "domain": "rt.ru"},
-            {"name": "Yota", "domain": "yota.ru"},
-        ],
-    },
-    {
-        "group": "Транспорт и карты",
-        "sites": [
-            {"name": "Aviasales", "domain": "aviasales.ru"},
-            {"name": "Туту.ру", "domain": "tutu.ru"},
-            {"name": "2ГИС", "domain": "2gis.ru"},
-            {"name": "Парковки России", "domain": "parking.mos.ru"},
-            {"name": "S7", "domain": "s7.ru"},
-        ],
-    },
-    {
-        "group": "Работа и недвижимость",
-        "sites": [
-            {"name": "hh.ru", "domain": "hh.ru"},
-            {"name": "Циан", "domain": "cian.ru"},
-            {"name": "Домклик", "domain": "domclick.ru"},
-            {"name": "Авто.ру", "domain": "auto.ru"},
-            {"name": "Дром", "domain": "drom.ru"},
-        ],
-    },
-    {
-        "group": "Здоровье",
-        "sites": [
-            {"name": "МЕДСИ", "domain": "medsi.ru"},
-            {"name": "Семейный доктор", "domain": "fdoctor.ru"},
-        ],
-    },
-    {
-        "group": "Прочее",
-        "sites": [
-            {"name": "Гисметео", "domain": "gismeteo.ru"},
-            {"name": "Рамблер", "domain": "rambler.ru"},
-        ],
-    },
-]
 
 # Known companion/CDN domains used alongside popular Russian & IP-check services.
 COMPANION_DOMAINS: dict[str, tuple[str, ...]] = {
@@ -223,6 +95,123 @@ def normalize_domain(raw: str) -> str:
         raise ValueError("Некорректное имя домена")
 
     return host
+
+
+RECOMMENDED_SCHEMA_VERSION = 1
+_MAX_RECOMMENDED_GROUPS = 32
+_MAX_RECOMMENDED_SITES = 256
+_CATALOG_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _recommended_catalog_path() -> Path:
+    """Return the packaged recommended-sites catalog (frozen and source layouts)."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS")) / "bypassway" / "data" / "recommended_sites.json"
+    return Path(__file__).resolve().parent / "data" / "recommended_sites.json"
+
+
+def parse_recommended_catalog(
+    payload: object,
+    *,
+    source: str = "recommended_sites.json",
+) -> tuple[list[dict[str, object]], str]:
+    """Validate the versioned catalog payload and return (groups, catalog_version)."""
+    if not isinstance(payload, dict):
+        raise ValueError(f"{source}: ожидался JSON-объект")
+    schema_version = payload.get("schema_version")
+    if isinstance(schema_version, bool) or schema_version != RECOMMENDED_SCHEMA_VERSION:
+        raise ValueError(
+            f"{source}: неподдерживаемая версия схемы {schema_version!r} "
+            f"(ожидается {RECOMMENDED_SCHEMA_VERSION})"
+        )
+    catalog_version = payload.get("catalog_version")
+    if not isinstance(catalog_version, str) or not _CATALOG_DATE_RE.fullmatch(catalog_version):
+        raise ValueError(f"{source}: catalog_version должен быть датой YYYY-MM-DD")
+    try:
+        date.fromisoformat(catalog_version)
+    except ValueError as exc:
+        raise ValueError(f"{source}: catalog_version не является корректной датой") from exc
+    raw_groups = payload.get("groups")
+    if not isinstance(raw_groups, list) or not raw_groups:
+        raise ValueError(f"{source}: список groups пуст или некорректен")
+    if len(raw_groups) > _MAX_RECOMMENDED_GROUPS:
+        raise ValueError(f"{source}: слишком много групп ({len(raw_groups)})")
+
+    groups: list[dict[str, object]] = []
+    seen_groups: set[str] = set()
+    seen_domains: set[str] = set()
+    for group_index, raw_group in enumerate(raw_groups):
+        if not isinstance(raw_group, dict):
+            raise ValueError(f"{source}: группа #{group_index + 1} должна быть объектом")
+        group_name = raw_group.get("group")
+        if (
+            not isinstance(group_name, str)
+            or not group_name.strip()
+            or group_name != group_name.strip()
+            or len(group_name) > 80
+        ):
+            raise ValueError(f"{source}: некорректное имя группы #{group_index + 1}")
+        if group_name in seen_groups:
+            raise ValueError(f"{source}: дубликат группы «{group_name}»")
+        seen_groups.add(group_name)
+        raw_sites = raw_group.get("sites")
+        if not isinstance(raw_sites, list) or not raw_sites:
+            raise ValueError(f"{source}: группа «{group_name}» пуста или некорректна")
+
+        sites: list[dict[str, str]] = []
+        for site_index, raw_site in enumerate(raw_sites):
+            if not isinstance(raw_site, dict):
+                raise ValueError(f"{source}: сайт #{site_index + 1} в группе «{group_name}» должен быть объектом")
+            if set(raw_site) != {"name", "domain"}:
+                raise ValueError(f"{source}: сайт #{site_index + 1} в группе «{group_name}» содержит неверные поля")
+            site_name = raw_site.get("name")
+            raw_domain = raw_site.get("domain")
+            if (
+                not isinstance(site_name, str)
+                or not site_name.strip()
+                or site_name != site_name.strip()
+                or len(site_name) > 80
+            ):
+                raise ValueError(f"{source}: некорректное имя сайта в группе «{group_name}»")
+            if not isinstance(raw_domain, str):
+                raise ValueError(f"{source}: домен сайта «{site_name}» должен быть строкой")
+            try:
+                domain = normalize_domain(raw_domain)
+            except ValueError as exc:
+                raise ValueError(f"{source}: некорректный домен «{raw_domain}» у сайта «{site_name}»") from exc
+            if domain != raw_domain:
+                raise ValueError(
+                    f"{source}: домен «{raw_domain}» у сайта «{site_name}» должен быть уже нормализован"
+                )
+            if domain in seen_domains:
+                raise ValueError(f"{source}: дубликат домена «{domain}»")
+            seen_domains.add(domain)
+            if len(seen_domains) > _MAX_RECOMMENDED_SITES:
+                raise ValueError(f"{source}: слишком много сайтов ({len(seen_domains)})")
+            sites.append({"name": site_name, "domain": domain})
+        groups.append({"group": group_name, "sites": sites})
+    return groups, catalog_version
+
+
+def load_recommended_sites(path: Path | None = None) -> tuple[list[dict[str, object]], str]:
+    target = path or _recommended_catalog_path()
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Не удалось загрузить каталог рекомендуемых сайтов {target.name}: {exc}") from exc
+    return parse_recommended_catalog(payload, source=target.name)
+
+
+def _load_recommended_sites_or_warn() -> tuple[list[dict[str, object]], str]:
+    """Degrade the optional catalog on missing/corrupt data instead of blocking app startup."""
+    try:
+        return load_recommended_sites()
+    except (ValueError, RecursionError) as exc:
+        warnings.warn(f"Каталог рекомендуемых сайтов недоступен: {exc}", RuntimeWarning)
+        return [], ""
+
+
+RECOMMENDED_SITES, RECOMMENDED_CATALOG_VERSION = _load_recommended_sites_or_warn()
 
 
 def normalize_app_path(raw: str, *, must_exist: bool = True) -> Path:
@@ -706,12 +695,24 @@ class ConfigStore:
             self._save()
             return self.snapshot()
 
-    def format_logs_text(self) -> str:
+    def format_logs_text_and_count(self, level: str | None = None) -> tuple[str, int]:
+        """Return formatted log text and entry count from one locked snapshot."""
+        if level is not None and level not in VALID_LOG_LEVELS:
+            raise ValueError("Неизвестный тип журнала")
         with self._lock:
-            return "\n".join(
-                f"{entry['time']}\t{entry['level']}\t{entry['message']}"
-                for entry in self._state["logs"]
+            entries = [
+                entry for entry in self._state["logs"] if level is None or entry["level"] == level
+            ]
+            text = "\n".join(
+                f"{entry['time']}\t{entry['level']}\t{entry['message']}" for entry in entries
             )
+            return text, len(entries)
+
+    def format_logs_text(self, level: str | None = None) -> str:
+        return self.format_logs_text_and_count(level)[0]
+
+    def count_logs(self, level: str | None = None) -> int:
+        return self.format_logs_text_and_count(level)[1]
 
     def _find_site(self, domain: str) -> dict:
         target = normalize_domain(domain)

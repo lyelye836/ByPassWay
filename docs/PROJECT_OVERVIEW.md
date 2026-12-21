@@ -33,7 +33,7 @@ BypassWay — менеджер раздельного туннелировани
 ## 2. Стек и зависимости
 
 - Python `>=3.11`, только Windows.
-- `pywebview >=5.0` (Edge WebView2) — окно и JS↔Python мост.
+- `pywebview >=6.0,<7` (Edge WebView2) — окно и JS↔Python мост.
 - `pydivert >=4.0` — Python-обёртка WinDivert (LGPL), драйвер `WinDivert64.sys`.
 - `psutil >=7.0` — процессы, TCP-соединения, `net_connections`.
 - `pytest >=8` — тесты (dev), `pyinstaller >=6` — сборка (build).
@@ -51,6 +51,7 @@ src/bypassway/
   main.py              # entry point: UAC, single instance, окно, lifecycle, crash log (534 стр.)
   bridge.py            # публичный JS API (pywebview js_api), ~40 методов (542 стр.)
   config.py            # JSON-хранилище, санитайзинг, валидация, журнал (494 стр.)
+  data/recommended_sites.json  # версионируемый каталог рекомендуемых сайтов (схема v1)
   routes.py            # RouteManager (/32 сайтов) + DnsRefreshWorker (686 стр.)
   network.py           # iphlpapi-снимок, DNS-парсер/клиент, TCP reset, Win32RouteBackend (959 стр.)
   packet_engine.py     # WinDivert: приложения, DNS-сниффер, QUIC fallback (1079 стр.)
@@ -264,8 +265,15 @@ TTL 30–3600 c, лимит 64 IP на сайт; добавляются `/32` н
   как настоящие `bool`, иначе `false`; в журнал добавляется запись
   «Конфигурация исправлена: …». Битый JSON переименовывается в
   `config.corrupt-<timestamp>.json`; логи ограничены 500.
-- Журнал: `MAX_LOG_ENTRIES=500`, новые сверху; фильтрация по уровню; экспорт
-  в `.txt`; `_log_once` в `RouteManager`/`PacketEngine` подавляет повторы.
+- Журнал: `MAX_LOG_ENTRIES=500`, новые сверху; фильтрация по уровню;
+  `copy_logs(level)` копирует записи вкладки в буфер обмена, `export_logs(level)`
+  сохраняет их в `.txt` (без уровня — все записи); пустой журнал не открывает
+  диалог; `_log_once` в `RouteManager`/`PacketEngine` подавляет повторы.
+- Каталог рекомендуемых сайтов: `src/bypassway/data/recommended_sites.json`
+  (`schema_version: 1`, `catalog_version` = дата, `groups`); проверяется при
+  импорте `parse_recommended_catalog` (группы, дубликаты, нормализованные домены,
+  лимиты), упаковывается в сборку (`--add-data ...;bypassway/data`); в UI
+  показывается версия каталога.
 
 ---
 
@@ -287,7 +295,7 @@ TTL 30–3600 c, лимит 64 IP на сайт; добавляются `/32` н
 | `set_dns_settings(enabled, interval_minutes)` | автообновление DNS |
 | `refresh_dns_now()`, `set_quic_fallback`, `set_close_action`, `set_autostart`, `set_theme` | настройки |
 | `diagnose_site(domain)`, `list_external_routes()` | диагностика |
-| `clear_logs(level)`, `export_logs()`, `open_data_folder()` | журнал/данные |
+| `clear_logs(level)`, `copy_logs(level)`, `export_logs(level)`, `open_data_folder()` | журнал/данные |
 | `show_main_window`, `hide_to_tray`, `hide_tray_popup`, `request_quit`, `shutdown`, `relaunch_as_admin` | окно/жизненный цикл |
 | `window_minimize`, `window_toggle_maximize`, `window_close`, `window_hit_drag` | кастомный titlebar |
 

@@ -110,6 +110,7 @@ $CommonArgs = @(
     '--icon', (Join-Path $RepoRoot 'assets\bypassway.ico'),
     '--version-file', $VersionInfoPath,
     '--add-data', "$(Join-Path $RepoRoot 'src\bypassway\ui');bypassway/ui",
+    '--add-data', "$(Join-Path $RepoRoot 'src\bypassway\data');bypassway/data",
     '--add-data', "$(Join-Path $RepoRoot 'assets\bypassway.ico');assets",
     '--add-data', "$(Join-Path $RepoRoot 'assets\bypassway.png');assets",
     '--add-data', "$ModeMarker;assets",
@@ -154,7 +155,13 @@ if ($Target -in @('SingleFile', 'All')) {
 }
 
 if ($Target -in @('Installer', 'All')) {
-    $IsccCmd = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+    $IsccCmd = $null
+    if ($env:BYPASSWAY_ISCC -and (Test-Path -LiteralPath $env:BYPASSWAY_ISCC)) {
+        $IsccCmd = $env:BYPASSWAY_ISCC
+    }
+    if (-not $IsccCmd) {
+        $IsccCmd = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+    }
     if (-not $IsccCmd) {
         $Candidates = @(
             (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),

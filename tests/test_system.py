@@ -211,3 +211,92 @@ def test_autostart_uses_absolute_system32_paths_and_di_staging(tmp_path: Path, m
     assert schtasks_exe.is_absolute()
     assert schtasks_exe.name.lower() == "schtasks.exe"
     assert schtasks_exe.parent.name.lower() == "system32"
+
+
+def test_set_clipboard_text_writes_utf16_payload(monkeypatch) -> None:
+    import ctypes
+
+    calls: dict[str, object] = {"freed": 0, "data": []}
+
+    def open_clipboard(_hwnd):
+        return 1
+
+    def empty_clipboard():
+        return 1
+
+    def set_clipboard_data(fmt, handle):
+        calls["set"] = (fmt, handle)
+        return handle
+
+    def close_clipboard():
+        return 1
+
+    def global_alloc(_flags, size):
+        calls["alloc_size"] = size
+        return 4242
+
+    def global_lock(_handle):
+        return 0x1000
+
+    def global_unlock(_handle):
+        return 1
+
+    def global_free(_handle):
+        calls["freed"] = int(calls["freed"]) + 1
+
+    def fake_memmove(dst, src, count):
+        calls["data"].append((dst, bytes(src), count))
+
+    user32 = SimpleNamespace(
+        OpenClipboard=open_clipboard,
+        EmptyClipboard=empty_clipboard,
+        SetClipboardData=set_clipboard_data,
+        CloseClipboard=close_clipboard,
+    )
+    kernel32 = SimpleNamespace(
+        GlobalAlloc=global_alloc,
+        GlobalLock=global_lock,
+        GlobalUnlock=global_unlock,
+        GlobalFree=global_free,
+    )
+
+    def fake_win_dll(name, **_kwargs):
+        return user32 if name == "user32" else kernel32
+
+    monkeypatch.setattr(ctypes, "WinDLL", fake_win_dll)
+    monkeypatch.setattr(ctypes, "memmove", fake_memmove)
+
+    system.set_clipboard_text("привет")
+
+    expected = ("привет\x00").encode("utf-16-le")
+    assert calls["alloc_size"] == len(expected)
+    assert calls["data"] == [(0x1000, expected, len(expected))]
+    assert calls["set"] == (13, 4242)
+    assert calls["freed"] == 0  # ownership transferred to the clipboard
+
+
+def test_set_clipboard_text_frees_memory_when_clipboard_is_busy(monkeypatch) -> None:
+    import ctypes
+
+    freed: list[int] = []
+
+    user32 = SimpleNamespace(
+        OpenClipboard=lambda _hwnd: 0,
+        EmptyClipboard=lambda: 1,
+        SetClipboardData=lambda fmt, handle: handle,
+        CloseClipboard=lambda: 1,
+    )
+    kernel32 = SimpleNamespace(
+        GlobalAlloc=lambda flags, size: 77,
+        GlobalLock=lambda handle: 0x1000,
+        GlobalUnlock=lambda handle: 1,
+        GlobalFree=lambda handle: freed.append(handle),
+    )
+
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, **kw: user32 if name == "user32" else kernel32)
+    monkeypatch.setattr(ctypes, "memmove", lambda dst, src, count: None)
+    monkeypatch.setattr(system.time, "sleep", lambda seconds: None)
+
+    with pytest.raises(OSError, match="Буфер обмена занят"):
+        system.set_clipboard_text("x")
+    assert freed == [77]

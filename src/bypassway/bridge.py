@@ -9,14 +9,14 @@ from typing import Any, Callable
 import webbrowser
 
 from bypassway import __version__
-from bypassway.config import COMPANION_DOMAINS, RECOMMENDED_SITES, ConfigStore, normalize_domain
+from bypassway.config import COMPANION_DOMAINS, RECOMMENDED_CATALOG_VERSION, RECOMMENDED_SITES, ConfigStore, normalize_domain
 from bypassway.diagnostics import diagnose_domain, find_external_host_routes
 from bypassway.discovery import DiscoveryResult, discover_related_domains
 from bypassway.icons import icon_data_url
 from bypassway.packet_engine import PacketEngine
 from bypassway.processes import RunningProgram, list_running_programs
 from bypassway.routes import DnsRefreshWorker, NetworkMonitor, RouteManager
-from bypassway.system import is_admin, is_autostart_enabled, set_autostart
+from bypassway.system import is_admin, is_autostart_enabled, set_autostart, set_clipboard_text
 from bypassway.updater import (
     RELEASES_LATEST_URL,
     UpdateCheckerWorker,
@@ -67,6 +67,7 @@ class Bridge:
         autostart_checker: Callable[[], bool] | None = None,
         domain_diagnoser: Callable[[str, RouteManager], dict[str, Any]] | None = None,
         domain_discoverer: Callable[..., DiscoveryResult] | None = None,
+        clipboard_writer: Callable[[str], None] | None = None,
         titlebar_mode: str = "custom",
     ) -> None:
         self._store = store
@@ -83,6 +84,7 @@ class Bridge:
         self._autostart_checker = autostart_checker or is_autostart_enabled
         self._domain_diagnoser = domain_diagnoser or diagnose_domain
         self._domain_discoverer = domain_discoverer or discover_related_domains
+        self._clipboard_writer = clipboard_writer or set_clipboard_text
         self._titlebar_mode = titlebar_mode if titlebar_mode in {"native", "custom"} else "custom"
 
         self._packet_engine.set_dns_callback(self._on_dns_discovered)
@@ -177,6 +179,7 @@ class Bridge:
         state["update"] = self._update_snapshot()
         state["data_dir"] = str(self._store.data_dir)
         state["recommended"] = RECOMMENDED_SITES
+        state["recommended_catalog_version"] = RECOMMENDED_CATALOG_VERSION
         owned_all = self._routes.owned_ips() | self._packet_engine.owned_app_ips()
         state["network"] = {
             "gateway": snap.gateway or (snap.error or "Не найден"),
@@ -760,23 +763,43 @@ class Bridge:
 
         return self._handle(action)
 
-    def export_logs(self) -> dict[str, Any]:
+    def copy_logs(self, level: str | None = None) -> dict[str, Any]:
         def action() -> dict[str, Any]:
+            text, count = self._store.format_logs_text_and_count(level)
+            if count == 0:
+                return {"copied": False, "count": 0, "empty": True}
+            self._clipboard_writer(text)
+            return {"copied": True, "count": count}
+
+        return self._handle(action)
+
+    def export_logs(self, level: str | None = None) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            text, count = self._store.format_logs_text_and_count(level)
+            if count == 0:
+                return {"saved": False, "empty": True}
             if self._window is None:
                 raise OSError("Окно приложения не инициализировано")
             import webview
 
             dialog_kind = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
+            default_name = "bypassway-log.txt" if level is None else f"bypassway-log-{level}.txt"
             target = self._window.create_file_dialog(
                 dialog_kind,
-                save_filename="bypassway-log.txt",
+                save_filename=default_name,
                 file_types=("Текстовые файлы (*.txt)",),
             )
             if not target:
                 return {"saved": False}
             chosen = target[0] if isinstance(target, (list, tuple)) else target
-            Path(chosen).write_text(self._store.format_logs_text(), encoding="utf-8")
-            return {"saved": True, "path": str(chosen)}
+            path = Path(chosen)
+            if not path.suffix:
+                path = path.with_suffix(".txt")
+            try:
+                path.write_text(text, encoding="utf-8")
+            except OSError as exc:
+                raise OSError(f"Не удалось сохранить журнал: {exc}") from exc
+            return {"saved": True, "path": str(path), "count": count}
 
         return self._handle(action)
 

@@ -7,6 +7,7 @@ import sys
 
 from bypassway import __version__
 from bypassway.main import _cleanup_webview_profiles, _default_titlebar_mode, _icon_path, _ui_dir, _webview_storage_dir
+from bypassway.config import RECOMMENDED_CATALOG_VERSION
 
 
 def test_version_matches_pyproject_and_changelog() -> None:
@@ -122,6 +123,41 @@ def test_build_script_installer_and_release_workflow_configured() -> None:
     assert "pytest" in wf_text
     assert "build.ps1" in wf_text
     assert "SHA256SUMS.txt" in wf_text
+
+
+def test_versioned_recommended_catalog_and_runtime_constraints() -> None:
+    root = Path(__file__).resolve().parents[1]
+    catalog = root / "src" / "bypassway" / "data" / "recommended_sites.json"
+    assert catalog.is_file()
+    assert RECOMMENDED_CATALOG_VERSION
+
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"data/*.json"' in pyproject
+    assert '"pywebview>=6.0,<7"' in pyproject
+    requirements = (root / "requirements.txt").read_text(encoding="utf-8")
+    assert "pywebview>=6.0,<7" in requirements
+
+    build_ps1 = (root / "scripts" / "build.ps1").read_text(encoding="utf-8")
+    assert "src\\bypassway\\data" in build_ps1
+    assert "bypassway/data" in build_ps1
+    assert "BYPASSWAY_ISCC" in build_ps1
+
+
+def test_release_workflow_pins_node24_actions_and_inno_setup() -> None:
+    root = Path(__file__).resolve().parents[1]
+    wf = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    uses = re.findall(r"uses:\s+([^\s#]+)", wf)
+    assert uses
+    for ref in uses:
+        assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), ref
+    assert "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" in wf
+    assert "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0" in wf
+    assert "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8" in wf
+    assert "softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3" in wf
+    assert "choco install innosetup" not in wf
+    assert "innosetup-6.7.4.exe" in wf
+    assert "A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C" in wf
+    assert "BYPASSWAY_ISCC" in wf
 
 
 def test_ui_and_webview_startup_settings() -> None:

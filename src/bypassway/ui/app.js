@@ -36,7 +36,7 @@ const ui = {
   diagDomain: "",
   _chipShown: false,
   state: {
-    version: "0.1.5.3",
+    version: "0.1.5.4",
     theme: "light",
     paused: false,
     pause_warning: null,
@@ -50,6 +50,7 @@ const ui = {
     autostart: false,
     logs: [],
     recommended: [],
+    recommended_catalog_version: "",
     network: {
       gateway: "—",
       adapter: "—",
@@ -404,10 +405,10 @@ function renderSettingsView() {
               : upd.state === "installing"
                 ? "Установка обновления…"
                 : upd.state === "up_to_date"
-                  ? `Актуальная версия (${s.version || "0.1.5.3"})`
+                  ? `Актуальная версия (${s.version || "0.1.5.4"})`
                   : upd.state === "error"
                     ? `Ошибка: ${upd.error || "не удалось проверить"}`
-                    : `Текущая версия: ${s.version || "0.1.5.3"}`;
+                    : `Текущая версия: ${s.version || "0.1.5.4"}`;
       const actionBtn =
         upd.state === "available"
           ? `<button class="btn pri sm" type="button" data-act="installUpdate">${upd.can_auto_install ? `Обновить до v${esc(upd.latest_version)}` : "Открыть релиз"}</button>`
@@ -423,8 +424,9 @@ function renderSettingsView() {
     `<div class="tabs"><span class="seg">${logTabs
       .map(([k, t]) => `<button type="button" class="${ui.logTab === k ? "on" : ""}" data-log="${k}">${t}</button>`)
       .join("")}</span>` +
-    `<button class="btn" type="button" data-act="exportLogs">Экспорт</button>` +
-    `<button class="btn" type="button" data-act="clearLogs">Очистить</button></div>` +
+    `<button class="btn sm" type="button" data-act="copyLogs">Копировать</button>` +
+    `<button class="btn sm" type="button" data-act="exportLogs">Сохранить</button>` +
+    `<button class="btn sm" type="button" data-act="clearLogs">Очистить</button></div>` +
     `<div class="log">${
       logs.length
         ? logs
@@ -440,7 +442,7 @@ function renderSettingsView() {
     `<div class="sec"><details><summary>О программе</summary>` +
     [
       ["Программа", "BypassWay"],
-      ["Версия", s.version || "0.1.5.3"],
+      ["Версия", s.version || "0.1.5.4"],
       ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]
@@ -644,9 +646,12 @@ const ACTIONS = {
       `</span>` +
       `</div>` +
       `<div class="rec-list" id="recList">${groups}</div>`;
+    const catalogNote = ui.state.recommended_catalog_version
+      ? ` · каталог ${ui.state.recommended_catalog_version}`
+      : "";
     openModal(
       "Рекомендуемые сайты",
-      "Популярные сервисы, которые лучше пускать напрямую",
+      `Популярные сервисы, которые лучше пускать напрямую${catalogNote}`,
       body,
       CANCEL_BTN +
         '<button class="btn pri" type="button" data-act="recSel">Добавить выбранные (<span id="recAddCount">0</span>)</button>',
@@ -1073,10 +1078,21 @@ const ACTIONS = {
     }
   },
 
+  async copyLogs() {
+    try {
+      const res = await callApi("copy_logs", ui.logTab);
+      if (res && res.copied) toast(`Скопировано записей: ${res.count}`);
+      else toast("Журнал пуст");
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
   async exportLogs() {
     try {
-      const res = await callApi("export_logs");
-      if (res && res.saved) toast("Журнал экспортирован");
+      const res = await callApi("export_logs", ui.logTab);
+      if (res && res.saved) toast("Журнал сохранён в файл");
+      else if (res && res.empty) toast("Журнал пуст");
     } catch (e) {
       toast(e.message);
     }
