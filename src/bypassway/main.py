@@ -135,7 +135,7 @@ def _apply_window_chrome(window: Any, theme: str, titlebar_mode: str) -> None:
                     _DWMWCP_DONOTROUND if is_max else _DWMWCP_ROUND,
                 )
             else:
-                caption_bgr, text_bgr, dark_flag = _NATIVE_TITLEBAR_PALETTE["dark" if theme == "dark" else "light"]
+                caption_bgr, text_bgr, dark_flag = _NATIVE_TITLEBAR_PALETTE["light" if theme == "light" else "dark"]
                 _set_dwm_attr(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, dark_flag)
                 _set_dwm_attr(hwnd, _DWMWA_CAPTION_COLOR, caption_bgr)
                 _set_dwm_attr(hwnd, _DWMWA_TEXT_COLOR, text_bgr)
@@ -262,7 +262,7 @@ def run(
         ).start()
 
     def on_state_changed(state: dict[str, Any]) -> None:
-        _apply_window_chrome(main_window, str(state.get("theme") or "light"), mode)
+        _apply_window_chrome(main_window, str(state.get("theme") or "dark"), mode)
         if tray is not None:
             tray.update_state(state)
         refresh_main_async(state)

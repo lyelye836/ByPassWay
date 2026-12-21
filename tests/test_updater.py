@@ -180,7 +180,13 @@ def test_launch_update_installed_runs_detached_helper_waiting_for_exit(tmp_path:
         launched.append((list(cmd), kwargs))
         return object()
 
-    updater.launch_update(setup_exe, "installed", pid=99999, popen=fake_popen)
+    def unexpected_wmi(_script: str) -> None:
+        raise AssertionError("WMI fallback must not be used when breakaway helper starts")
+
+    updater.launch_update(
+        setup_exe, "installed", pid=99999, popen=fake_popen,
+        job_limit_flags=lambda: updater._JOB_NOT_IN_JOB, wmi_launcher=unexpected_wmi,
+    )
 
     assert len(launched) == 1
     cmd, kwargs = launched[0]
@@ -209,11 +215,15 @@ def test_launch_update_installed_falls_back_to_shell(tmp_path: Path) -> None:
         shell_calls.append((path, parameters, workdir))
         return 42
 
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi failed")
+
     updater.launch_update(
-        setup_exe, "installed", popen=fail_popen, shell_execute=fake_shell
+        setup_exe, "installed", popen=fail_popen, shell_execute=fake_shell,
+        job_limit_flags=lambda: updater._JOB_NOT_IN_JOB, wmi_launcher=fail_wmi,
     )
 
-    # Helper first, then direct installer launch; both failed before ShellExecute.
+    # Helper first, then WMI fallback, then direct installer; all failed before ShellExecute.
     assert len(popen_calls) == 2
     assert Path(popen_calls[0][0]).name.lower() == "powershell.exe"
     assert popen_calls[1][0] == str(setup_exe)
@@ -232,8 +242,12 @@ def test_launch_update_installed_visible_fallback(tmp_path: Path, monkeypatch) -
     def fail_popen(*args, **kwargs):
         raise OSError("launch failed")
 
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi failed")
+
     updater.launch_update(
-        setup_exe, "installed", popen=fail_popen, shell_execute=lambda *args: 5
+        setup_exe, "installed", popen=fail_popen, shell_execute=lambda *args: 5,
+        job_limit_flags=lambda: updater._JOB_NOT_IN_JOB, wmi_launcher=fail_wmi,
     )
 
     assert started == [str(setup_exe)]
@@ -253,9 +267,13 @@ def test_launch_update_installed_raises_when_all_launch_methods_fail(
 
     monkeypatch.setattr(updater.os, "startfile", fail_startfile, raising=False)
 
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi failed")
+
     with pytest.raises(OSError, match="Не удалось запустить установщик обновления"):
         updater.launch_update(
-            setup_exe, "installed", popen=fail_popen, shell_execute=lambda *args: 5
+            setup_exe, "installed", popen=fail_popen, shell_execute=lambda *args: 5,
+            job_limit_flags=lambda: updater._JOB_NOT_IN_JOB, wmi_launcher=fail_wmi,
         )
 
 
@@ -274,7 +292,11 @@ def test_launch_update_installed_and_portable_and_zipslip(tmp_path: Path) -> Non
 
     setup_exe = tmp_path / "BypassWay-v0.1.5.3-windows-setup.exe"
     setup_exe.write_bytes(b"MZ")
-    updater.launch_update(setup_exe, "installed", pid=99999, popen=fake_popen, shell_execute=fake_shell)
+    updater.launch_update(
+        setup_exe, "installed", pid=99999, popen=fake_popen, shell_execute=fake_shell,
+        job_limit_flags=lambda: updater._JOB_NOT_IN_JOB,
+        wmi_launcher=lambda _script: (_ for _ in ()).throw(AssertionError("unexpected WMI")),
+    )
     assert launched
     assert Path(launched[0][0]).name.lower() == "powershell.exe"
     installer_script = tmp_path / "apply_installer.ps1"
@@ -310,6 +332,225 @@ def test_launch_update_installed_and_portable_and_zipslip(tmp_path: Path) -> Non
         zf.writestr("../escape.exe", b"evil")
     with pytest.raises(ValueError, match="Небезопасный путь"):
         updater.launch_update(evil_zip, "portable", current_exe=cur_exe, pid=99999, popen=fake_popen)
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (None, False),
+        (updater._JOB_NOT_IN_JOB, True),
+        (0x2000, False),
+        (0x2800, True),
+        (0x3000, True),
+        (0x0800, True),
+    ],
+)
+def test_job_flags_allow_breakaway(flags, expected) -> None:
+    assert updater._job_flags_allow_breakaway(flags) is expected
+
+
+def test_launch_update_unknown_job_status_fails_closed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.5-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    popen_calls: list[tuple[list[str], dict]] = []
+    shell_calls: list[tuple[str, str, str]] = []
+    started: list[str] = []
+
+    def failing_popen(cmd, **kwargs):
+        popen_calls.append((list(cmd), kwargs))
+        raise OSError("launch failed")
+
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi failed")
+
+    monkeypatch.setattr(updater.os, "startfile", lambda path: started.append(path), raising=False)
+    with pytest.raises(OSError, match="задании Windows"):
+        updater.launch_update(
+            setup_exe,
+            "installed",
+            pid=99999,
+            popen=failing_popen,
+            shell_execute=lambda path, params, wd: shell_calls.append((path, params, wd)) or 42,
+            job_limit_flags=lambda: None,  # unknown job status
+            wmi_launcher=fail_wmi,
+        )
+
+    assert shell_calls == []
+    assert started == []
+    direct_calls = [call for call in popen_calls if call[0][0] == str(setup_exe)]
+    assert len(direct_calls) == 1
+    assert direct_calls[0][1]["creationflags"] & 0x01000000
+
+
+def test_launch_update_in_job_fallback_direct_uses_breakaway(tmp_path: Path) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.5-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    popen_calls: list[tuple[list[str], dict]] = []
+    shell_calls: list[tuple[str, str, str]] = []
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append((list(cmd), kwargs))
+        if Path(cmd[0]).name.lower() == "powershell.exe":
+            raise OSError("helper failed")
+        return object()
+
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi failed")
+
+    updater.launch_update(
+        setup_exe,
+        "installed",
+        pid=99999,
+        popen=fake_popen,
+        shell_execute=lambda path, params, wd: shell_calls.append((path, params, wd)) or 42,
+        job_limit_flags=lambda: 0x3000,
+        wmi_launcher=fail_wmi,
+    )
+
+    # Helper, then direct launch — both inside a job, so the direct fallback must ask for breakaway.
+    assert len(popen_calls) == 2
+    assert popen_calls[1][0][0] == str(setup_exe)
+    assert popen_calls[1][1]["creationflags"] & 0x01000000
+    assert shell_calls == []
+
+
+def test_launch_update_in_job_never_uses_shell_or_startfile(
+    tmp_path: Path, monkeypatch
+) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.5-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    popen_calls: list[tuple[list[str], dict]] = []
+    shell_calls: list[tuple[str, str, str]] = []
+    started: list[str] = []
+
+    def failing_popen(cmd, **kwargs):
+        popen_calls.append((list(cmd), kwargs))
+        raise OSError("launch failed")
+
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi failed")
+
+    monkeypatch.setattr(updater.os, "startfile", lambda path: started.append(path), raising=False)
+    with pytest.raises(OSError, match="задании Windows"):
+        updater.launch_update(
+            setup_exe,
+            "installed",
+            pid=99999,
+            popen=failing_popen,
+            shell_execute=lambda path, params, wd: shell_calls.append((path, params, wd)) or 42,
+            job_limit_flags=lambda: 0x3000,
+            wmi_launcher=fail_wmi,
+        )
+
+    # No shell/startfile fallbacks inside a job: they cannot request breakaway.
+    assert shell_calls == []
+    assert started == []
+    direct_calls = [call for call in popen_calls if call[0][0] == str(setup_exe)]
+    assert len(direct_calls) == 1
+    assert direct_calls[0][1]["creationflags"] & 0x01000000
+
+
+def test_launch_update_restricted_job_uses_wmi_not_child_processes(tmp_path: Path) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.4-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    wmi_scripts: list[str] = []
+    popen_calls: list[list[str]] = []
+    shell_calls: list[tuple[str, str, str]] = []
+
+    def forbidden_popen(cmd, **kwargs):
+        popen_calls.append(list(cmd))
+        return object()
+
+    def fake_shell(path: str, parameters: str, workdir: str) -> int:
+        shell_calls.append((path, parameters, workdir))
+        return 42
+
+    updater.launch_update(
+        setup_exe,
+        "installed",
+        pid=99999,
+        popen=forbidden_popen,
+        shell_execute=fake_shell,
+        job_limit_flags=lambda: 0x2000,
+        wmi_launcher=lambda script: wmi_scripts.append(script),
+    )
+
+    assert len(wmi_scripts) == 1
+    assert "$targetPid = 99999" in wmi_scripts[0]
+    assert "/SILENT" in wmi_scripts[0]
+    assert str(setup_exe) in wmi_scripts[0]
+    assert popen_calls == []
+    assert shell_calls == []
+
+
+def test_launch_update_restricted_job_wmi_failure_raises_and_keeps_app(
+    tmp_path: Path, monkeypatch
+) -> None:
+    setup_exe = tmp_path / "BypassWay-v0.1.5.4-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    popen_calls: list[list[str]] = []
+    shell_calls: list[tuple[str, str, str]] = []
+    started: list[str] = []
+
+    def fake_popen(cmd, **kwargs):
+        popen_calls.append(list(cmd))
+        return object()
+
+    def fail_wmi(_script: str) -> None:
+        raise OSError("wmi unavailable")
+
+    monkeypatch.setattr(updater.os, "startfile", lambda path: started.append(path), raising=False)
+    with pytest.raises(OSError, match="задании Windows"):
+        updater.launch_update(
+            setup_exe,
+            "installed",
+            popen=fake_popen,
+            shell_execute=lambda path, params, wd: shell_calls.append((path, params, wd)) or 42,
+            job_limit_flags=lambda: 0x2000,
+            wmi_launcher=fail_wmi,
+        )
+
+    assert popen_calls == []
+    assert shell_calls == []
+    assert started == []
+
+
+def test_launch_installed_helper_via_wmi_encodes_helper_and_reports_failure() -> None:
+    from types import SimpleNamespace
+    import base64
+
+    commands: list[list[str]] = []
+
+    class _Runner:
+        def __init__(self, code: int, stderr: str = "") -> None:
+            self.code = code
+            self.stderr = stderr
+
+        def __call__(self, cmd, **kwargs):
+            commands.append(list(cmd))
+            return SimpleNamespace(returncode=self.code, stdout="", stderr=self.stderr)
+
+    ps_exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    script = "$targetPid = 123\nStart-Process -FilePath 'C:\\x\\setup.exe' -Wait"
+    updater._launch_installed_helper_via_wmi(script, powershell_exe=ps_exe, runner=_Runner(0))
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert cmd[0] == ps_exe
+    assert "-EncodedCommand" in cmd
+    outer = base64.b64decode(cmd[-1]).decode("utf-16-le")
+    assert "Invoke-CimMethod" in outer
+    assert "Win32_Process" in outer
+    match = __import__("re").search(r"-EncodedCommand ([A-Za-z0-9+/=]+)", outer)
+    assert match is not None
+    helper = base64.b64decode(match.group(1)).decode("utf-16-le")
+    assert helper == script
+
+    with pytest.raises(OSError, match="WMI launcher failed: boom"):
+        updater._launch_installed_helper_via_wmi(
+            script, powershell_exe=ps_exe, runner=_Runner(1, "boom")
+        )
 
 
 def test_update_checker_worker_stops_cleanly() -> None:

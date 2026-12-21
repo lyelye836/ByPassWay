@@ -109,7 +109,7 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
 
     initial = bridge.get_state()
     assert initial["ok"] is True
-    assert initial["state"]["theme"] == "light"
+    assert initial["state"]["theme"] == "dark"
     assert initial["state"]["sites"] == []
     assert initial["state"]["network"]["gateway"] == "192.168.1.1"
     assert initial["state"]["network"]["adapter"] == "Wi-Fi"
@@ -141,9 +141,12 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
     assert ext_res["ok"] is True
     assert ext_res["routes"] == []
 
-    themed = bridge.set_theme("dark")
+    themed = bridge.set_theme("light")
     assert themed["ok"] is True
-    assert themed["state"]["theme"] == "dark"
+    assert themed["state"]["theme"] == "light"
+    back = bridge.set_theme("dark")
+    assert back["ok"] is True
+    assert back["state"]["theme"] == "dark"
 
 
 def test_bridge_logs_copy_and_export(tmp_path: Path) -> None:
@@ -197,6 +200,17 @@ def test_bridge_logs_copy_and_export(tmp_path: Path) -> None:
     assert empty_bridge.copy_logs() == {"ok": True, "copied": False, "count": 0, "empty": True}
     assert empty_bridge.export_logs() == {"ok": True, "saved": False, "empty": True}
     assert len(copied) == 1
+
+
+def test_bridge_onboarding_completion_persists(tmp_path: Path) -> None:
+    bridge = _make_bridge(tmp_path)
+    state = bridge.get_state()["state"]
+    assert state["onboarding_completed"] is False
+
+    res = bridge.complete_onboarding()
+    assert res["ok"] is True
+    assert res["state"]["onboarding_completed"] is True
+    assert ConfigStore(data_dir=tmp_path).snapshot()["onboarding_completed"] is True
 
 
 def test_bridge_recommended_batch_dedupes_subdomains(tmp_path: Path) -> None:
@@ -606,6 +620,271 @@ def test_bridge_pause_partial_cleanup_reports_warning_and_allows_retry(tmp_path:
     assert retry["state"]["pause_warning"] is None
     assert retry["state"]["sites"][0]["status"]["state"] == "paused"
     bridge.shutdown()
+
+
+def _sample_update_info():
+    from bypassway.updater import UpdateInfo
+
+    return UpdateInfo(
+        current_version="0.1.4",
+        latest_version="0.1.5",
+        tag="v0.1.5",
+        available=True,
+        install_mode="installed",
+        release_url="https://github.com/lyelye836/ByPassWay/releases/tag/v0.1.5",
+        asset_name="BypassWay-v0.1.5-windows-setup.exe",
+        asset_url="https://github.com/lyelye836/ByPassWay/releases/download/v0.1.5/BypassWay-v0.1.5-windows-setup.exe",
+        asset_sha256="a" * 64,
+        can_auto_install=True,
+    )
+
+
+def test_bridge_update_progress_stays_monotonic(tmp_path: Path) -> None:
+    info = _sample_update_info()
+    done = threading.Event()
+    emitted: list[int] = []
+
+    def fake_download(_info, *, progress_cb=None, data_dir=None):
+        for pct in (10, 30, 20, 45, 41, 60, 100):
+            progress_cb(pct)
+        path = tmp_path / "setup.exe"
+        path.write_bytes(b"MZ")
+        return path
+
+    bridge = _make_bridge(
+        tmp_path,
+        update_checker=lambda _cur: info,
+        update_downloader=fake_download,
+        update_launcher=lambda path, mode: done.set(),
+    )
+    bridge.attach_callbacks(
+        on_apply_update=lambda fn: fn(),
+        on_state_changed=lambda state: emitted.append(int(state["update"]["progress"])),
+    )
+    bridge.check_updates()
+    res = bridge.install_update()
+    assert res["ok"] is True
+    assert res["state"]["update"]["progress"] == 0
+    assert done.wait(timeout=2.0)
+
+    assert emitted
+    assert all(b >= a for a, b in zip(emitted, emitted[1:])), emitted
+    assert 20 not in emitted and 41 not in emitted
+    assert emitted[-1] == 100
+
+
+def test_bridge_check_updates_during_download_keeps_state(tmp_path: Path) -> None:
+    info = _sample_update_info()
+    release = threading.Event()
+    started = threading.Event()
+    done = threading.Event()
+    checker_calls: list[int] = []
+
+    def checker(_cur):
+        checker_calls.append(1)
+        return info
+
+    def blocking_download(_info, *, progress_cb=None, data_dir=None):
+        progress_cb(15)
+        started.set()
+        assert release.wait(timeout=3.0)
+        progress_cb(50)
+        path = tmp_path / "setup.exe"
+        path.write_bytes(b"MZ")
+        return path
+
+    bridge = _make_bridge(
+        tmp_path,
+        update_checker=checker,
+        update_downloader=blocking_download,
+        update_launcher=lambda path, mode: done.set(),
+    )
+    bridge.attach_callbacks(on_apply_update=lambda fn: fn())
+    bridge.check_updates()
+    assert len(checker_calls) == 1
+
+    res = bridge.install_update()
+    assert res["ok"] is True
+    assert res["state"]["update"]["state"] == "downloading"
+    assert started.wait(timeout=2.0)
+
+    again = bridge.check_updates()
+    assert again["ok"] is True
+    assert len(checker_calls) == 1
+    upd = bridge.get_state()["state"]["update"]
+    assert upd["state"] == "downloading"
+    assert upd["progress"] >= 15
+
+    release.set()
+    assert done.wait(timeout=3.0)
+
+
+def test_bridge_concurrent_check_updates_is_guarded(tmp_path: Path) -> None:
+    info = _sample_update_info()
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[int] = []
+    results: dict[str, dict] = {}
+
+    def slow_checker(_cur):
+        calls.append(1)
+        entered.set()
+        assert release.wait(timeout=3.0)
+        return info
+
+    bridge = _make_bridge(tmp_path, update_checker=slow_checker)
+    thread = threading.Thread(
+        target=lambda: results.setdefault("first", bridge.check_updates()),
+        daemon=True,
+    )
+    thread.start()
+    assert entered.wait(timeout=2.0)
+
+    second = bridge.check_updates()
+    assert second["ok"] is True
+    assert second.get("message") == "Проверка обновлений уже выполняется"
+    assert len(calls) == 1
+
+    release.set()
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    assert results["first"]["ok"] is True
+    assert results["first"]["state"]["update"]["state"] == "available"
+
+
+def test_bridge_inflight_check_does_not_overwrite_started_download(tmp_path: Path) -> None:
+    info = _sample_update_info()
+    check_entered = threading.Event()
+    release_check = threading.Event()
+    download_started = threading.Event()
+    release_download = threading.Event()
+    done = threading.Event()
+    checker_calls: list[int] = []
+    check_results: dict[str, dict] = {}
+
+    def checker(_cur):
+        checker_calls.append(1)
+        if len(checker_calls) == 1:
+            return info
+        check_entered.set()
+        assert release_check.wait(timeout=3.0)
+        return info
+
+    def blocking_download(_info, *, progress_cb=None, data_dir=None):
+        progress_cb(15)
+        download_started.set()
+        assert release_download.wait(timeout=3.0)
+        path = tmp_path / "setup.exe"
+        path.write_bytes(b"MZ")
+        return path
+
+    bridge = _make_bridge(
+        tmp_path,
+        update_checker=checker,
+        update_downloader=blocking_download,
+        update_launcher=lambda path, mode: done.set(),
+    )
+    bridge.attach_callbacks(on_apply_update=lambda fn: fn())
+    first = bridge.check_updates()
+    assert first["state"]["update"]["state"] == "available"
+
+    stale_thread = threading.Thread(
+        target=lambda: check_results.setdefault("stale", bridge.check_updates()),
+        daemon=True,
+    )
+    stale_thread.start()
+    assert check_entered.wait(timeout=2.0)
+
+    # A download may start while a manual/background check is still in flight.
+    res = bridge.install_update()
+    assert res["ok"] is True
+    assert res["state"]["update"]["state"] == "downloading"
+    assert download_started.wait(timeout=2.0)
+
+    release_check.set()
+    stale_thread.join(timeout=3.0)
+    assert not stale_thread.is_alive()
+    assert check_results["stale"]["ok"] is True
+    upd = bridge.get_state()["state"]["update"]
+    assert upd["state"] == "downloading"
+    assert upd["progress"] >= 15
+
+    release_download.set()
+    assert done.wait(timeout=3.0)
+
+
+def test_bridge_check_updates_clears_flag_when_state_build_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    info = _sample_update_info()
+    bridge = _make_bridge(tmp_path, update_checker=lambda _cur: info)
+    original = bridge._state_payload
+    calls = {"count": 0}
+
+    def flaky(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise OSError("state build failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "_state_payload", flaky)
+    first = bridge.check_updates()
+    assert first["ok"] is False
+    assert "state build failed" in first["error"]
+    assert bridge._update_checking is False
+    assert bridge._update_snapshot()["state"] == "idle"
+
+    second = bridge.check_updates()
+    assert second["ok"] is True
+    assert second["state"]["update"]["state"] == "available"
+
+
+def test_bridge_install_update_rolls_back_when_initial_state_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    info = _sample_update_info()
+    launched = threading.Event()
+    downloads: list[int] = []
+
+    def fake_download(_info, *, progress_cb=None, data_dir=None):
+        downloads.append(1)
+        path = tmp_path / "setup.exe"
+        path.write_bytes(b"MZ")
+        return path
+
+    bridge = _make_bridge(
+        tmp_path,
+        update_checker=lambda _cur: info,
+        update_downloader=fake_download,
+        update_launcher=lambda path, mode: launched.set(),
+    )
+    bridge.attach_callbacks(on_apply_update=lambda fn: fn())
+    bridge.check_updates()
+    assert bridge._update_snapshot()["state"] == "available"
+
+    original = bridge._state_payload
+    fail_next = {"fail": True}
+
+    def flaky(*args, **kwargs):
+        if fail_next["fail"]:
+            fail_next["fail"] = False
+            raise OSError("state build failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(bridge, "_state_payload", flaky)
+    res = bridge.install_update()
+    assert res["ok"] is False
+    assert "state build failed" in res["error"]
+    upd = bridge._update_snapshot()
+    assert upd["state"] == "available"
+    assert upd["progress"] == 0
+    assert downloads == []
+
+    retry = bridge.install_update()
+    assert retry["ok"] is True
+    assert retry["state"]["update"]["state"] == "downloading"
+    assert launched.wait(timeout=2.0)
+    assert downloads == [1]
 
 
 def test_bridge_update_check_settings_and_auto_install(tmp_path: Path) -> None:

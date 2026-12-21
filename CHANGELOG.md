@@ -2,6 +2,14 @@
 
 ## Русский
 
+### 0.1.5.5 — 2026-12-21
+
+- Онбординг при первом запуске (вариант B): пошаговый слайдер из 3 шагов с кнопками «Пропустить / Назад / Далее» и переходом к добавлению сайта; флаг `onboarding_completed` сохраняется в конфиге (для старых конфигов с уже добавленными правилами онбординг пропускается).
+- Тёмная тема теперь по умолчанию для новых установок и без сохранённой темы (включая оболочку UI и макеты); ручное переключение на светлую сохранено.
+- Исправлены скачки процента загрузки обновления: устранена гонка `install_update`/`check_updates` (устаревший снимок состояния больше не перезаписывает прогресс), прогресс обновляется монотонно, а UI не откатывает его назад.
+- Надёжный запуск установщика обновления в ограниченном Windows Job Object: если `CREATE_BREAKAWAY_FROM_JOB` запрещён, helper запускается через WMI (вне задания); при отказе и этого показывается понятная ошибка, а приложение не закрывается молча.
+- Исправлен дедлок `Bridge._update_lock` при повторном вызове `check_updates`/`install_update` во время загрузки.
+
 ### 0.1.5.4 — 2026-12-21
 
 - GitHub Actions в release-workflow обновлены до версий на Node 24 (`checkout` v7.0.1, `setup-python` v7.1.0, `attest-build-provenance` v4.2.2, `action-gh-release` v3.1.0), а Inno Setup ставится зафиксированной версии 6.7.4 с проверкой SHA-256 (вместо `choco install innosetup` без версии).
@@ -81,6 +89,14 @@
 ---
 
 ## English
+
+### 0.1.5.5 — 2026-12-21
+
+- First-run onboarding (variant B): a 3-step slider with "Skip / Back / Next" and a hand-off to adding a site; `onboarding_completed` is persisted in the config (existing configs that already have rules skip the wizard).
+- Dark theme is now the default for fresh installs and missing saved theme (including the UI shell and mockups); manual switching to light is preserved.
+- Fixed update download percentage jumps: removed the `install_update`/`check_updates` race (stale state snapshots no longer overwrite progress), progress is emitted monotonically, and the UI never rolls it back.
+- Reliable installer launch inside a restrictive Windows job object: when `CREATE_BREAKAWAY_FROM_JOB` is denied, the helper is started via WMI (outside the job); if that also fails, a clear error is shown instead of closing silently.
+- Fixed a `Bridge._update_lock` deadlock when `check_updates`/`install_update` is called again during a download.
 
 ### 0.1.5.4 — 2026-12-21
 

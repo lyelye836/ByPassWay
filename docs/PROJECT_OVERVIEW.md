@@ -242,6 +242,7 @@ TTL 30–3600 c, лимит 64 IP на сайт; добавляются `/32` н
 ```json
 {
   "theme": "light|dark",
+  "onboarding_completed": false,
   "sites": [{"domain": "...", "route": "direct|vpn", "enabled": true,
              "include_subdomains": true, "linked_domains": ["..."]}],
   "apps":  [{"name": "...", "executable": "...", "path": "...",
@@ -256,6 +257,8 @@ TTL 30–3600 c, лимит 64 IP на сайт; добавляются `/32` н
 
 Правила:
 
+- По умолчанию тема `dark`; `onboarding_completed=false` запускает онбординг
+  при первом старте (для старых конфигов без поля: `true`, если уже есть правила).
 - `normalize_domain`: trim/lowercase, схема/порт/логин запрещены, `www.` срезается,
   IDNA, минимум 2 метки, последняя не число, `_LABEL_RE`.
 - `normalize_app_path`: `.exe`, `resolve(strict=False)`, опционально `is_file`.

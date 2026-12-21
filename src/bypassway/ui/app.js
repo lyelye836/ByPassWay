@@ -5,6 +5,7 @@ const ICONS = {
   moon: '<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3 5.5 5.5 0 1 0 13 9.5z"/>',
   sun: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/>',
   exit: '<path d="M6 2.5H4a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h2M10 5l3 3-3 3M13 8H6"/>',
+  info: '<circle cx="8" cy="8" r="6.5"/><path d="M8 7v4M8 4.6h.01"/>',
   search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/>',
   trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8"/>',
   plus: '<path d="M8 3v10M3 8h10"/>',
@@ -33,12 +34,15 @@ const ui = {
   _lastTab: null,
   query: "",
   logTab: "action",
+  onboardingStep: 0,
+  onbOpen: false,
   diagDomain: "",
   _chipShown: false,
   state: {
-    version: "0.1.5.4",
-    theme: "light",
+    version: "0.1.5.5",
+    theme: "dark",
     paused: false,
+    onboarding_completed: true,
     pause_warning: null,
     updates: { auto_check: true, auto_install: false },
     update: { state: "idle", latest_version: null, progress: 0, notes: "", release_url: "", error: null, can_auto_install: false },
@@ -153,10 +157,31 @@ function renderTitlebar() {
   if (closeBtn) closeBtn.innerHTML = ic("winClose");
 }
 
+function mergeUpdateState(prev, next) {
+  if (!prev || !next) return next;
+  const p = prev.update || null;
+  const n = next.update || null;
+  if (!p) return next;
+  if (!n) return { ...next, update: p };
+  const sameVersion = !p.latest_version || !n.latest_version || p.latest_version === n.latest_version;
+  if (!sameVersion) return next;
+  if (p.state === "downloading" && n.state === "downloading") {
+    return { ...next, update: { ...n, progress: Math.max(Number(n.progress) || 0, Number(p.progress) || 0) } };
+  }
+  const staleWhileBusy =
+    (p.state === "downloading" || p.state === "installing") &&
+    (!n.state || ["idle", "checking", "available", "up_to_date", "downloading"].includes(n.state));
+  if (staleWhileBusy) {
+    return { ...next, update: p };
+  }
+  return next;
+}
+
 function applyState(next) {
-  ui.state = next;
-  document.documentElement.dataset.theme = next.theme || "light";
-  document.documentElement.dataset.titlebar = next.titlebar_mode || "native";
+  const merged = mergeUpdateState(ui.state, next);
+  ui.state = merged;
+  document.documentElement.dataset.theme = merged.theme || "dark";
+  document.documentElement.dataset.titlebar = merged.titlebar_mode || "native";
   renderTitlebar();
 }
 
@@ -405,10 +430,10 @@ function renderSettingsView() {
               : upd.state === "installing"
                 ? "Установка обновления…"
                 : upd.state === "up_to_date"
-                  ? `Актуальная версия (${s.version || "0.1.5.4"})`
+                  ? `Актуальная версия (${s.version || "0.1.5.5"})`
                   : upd.state === "error"
                     ? `Ошибка: ${upd.error || "не удалось проверить"}`
-                    : `Текущая версия: ${s.version || "0.1.5.4"}`;
+                    : `Текущая версия: ${s.version || "0.1.5.5"}`;
       const actionBtn =
         upd.state === "available"
           ? `<button class="btn pri sm" type="button" data-act="installUpdate">${upd.can_auto_install ? `Обновить до v${esc(upd.latest_version)}` : "Открыть релиз"}</button>`
@@ -442,7 +467,7 @@ function renderSettingsView() {
     `<div class="sec"><details><summary>О программе</summary>` +
     [
       ["Программа", "BypassWay"],
-      ["Версия", s.version || "0.1.5.4"],
+      ["Версия", s.version || "0.1.5.5"],
       ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]
@@ -465,7 +490,7 @@ function render({ animate = false } = {}) {
 
 let _modalCloseTimer = null;
 
-function openModal(title, subtitle, body, actions, { wide = false, rec = false, bodyClass = "" } = {}) {
+function openModal(title, subtitle, body, actions, { wide = false, rec = false, onboarding = false, bodyClass = "" } = {}) {
   const dlg = $("#modal");
   if (_modalCloseTimer) {
     clearTimeout(_modalCloseTimer);
@@ -474,12 +499,19 @@ function openModal(title, subtitle, body, actions, { wide = false, rec = false, 
   dlg.classList.remove("closing");
   dlg.classList.toggle("wide", Boolean(wide));
   dlg.classList.toggle("rec", Boolean(rec));
+  dlg.classList.toggle("onb", Boolean(onboarding));
   dlg.innerHTML =
     `<h3 id="modalTitle">${esc(title)}</h3>` +
     (subtitle ? `<p class="s">${esc(subtitle)}</p>` : "") +
     `<div class="body${bodyClass ? ` ${bodyClass}` : ""}">${body}</div>` +
     `<div class="acts">${actions}</div>`;
-  dlg.setAttribute("aria-labelledby", "modalTitle");
+  if (onboarding) {
+    dlg.removeAttribute("aria-labelledby");
+    dlg.setAttribute("aria-label", title || "Знакомство с BypassWay");
+  } else {
+    dlg.setAttribute("aria-labelledby", "modalTitle");
+    dlg.removeAttribute("aria-label");
+  }
   if (!dlg.open) dlg.showModal();
   const field = dlg.querySelector(".field");
   if (field) field.focus();
@@ -488,15 +520,17 @@ function openModal(title, subtitle, body, actions, { wide = false, rec = false, 
 function closeModal({ immediate = false } = {}) {
   const dlg = $("#modal");
   if (!dlg.open) {
-    dlg.classList.remove("wide", "rec", "closing");
+    dlg.classList.remove("wide", "rec", "onb", "closing");
     dlg.removeAttribute("aria-labelledby");
+    dlg.removeAttribute("aria-label");
     dlg.innerHTML = "";
     return;
   }
   if (immediate || prefersReducedMotion()) {
     dlg.close();
-    dlg.classList.remove("wide", "rec", "closing");
+    dlg.classList.remove("wide", "rec", "onb", "closing");
     dlg.removeAttribute("aria-labelledby");
+    dlg.removeAttribute("aria-label");
     dlg.innerHTML = "";
     return;
   }
@@ -505,8 +539,9 @@ function closeModal({ immediate = false } = {}) {
   _modalCloseTimer = setTimeout(() => {
     _modalCloseTimer = null;
     if (dlg.open) dlg.close();
-    dlg.classList.remove("wide", "rec", "closing");
+    dlg.classList.remove("wide", "rec", "onb", "closing");
     dlg.removeAttribute("aria-labelledby");
+    dlg.removeAttribute("aria-label");
     dlg.innerHTML = "";
   }, 150);
 }
@@ -517,6 +552,87 @@ const routeSeg = () =>
 
 const selectedRoute = () => ($("#modal .seg .on") || { dataset: { v: "direct" } }).dataset.v;
 const CANCEL_BTN = '<button class="btn" type="button" data-act="close">Отмена</button>';
+
+const ONB_STEPS = 3;
+
+function onbStepMarkup() {
+  if (ui.onboardingStep === 0) {
+    return (
+      '<h2 tabindex="-1">Что делает BypassWay?</h2>' +
+      '<p>Выбранные сайты и приложения идут через обычное подключение напрямую, а всё остальное — как обычно, через VPN.</p>' +
+      '<div class="onb-illus">' +
+      '<div class="onb-lane direct"><b>Напрямую</b><span class="onb-arrow" aria-hidden="true">←</span>' +
+      '<span class="onb-chip"><em></em>Госуслуги</span><span class="onb-chip"><em></em>Wildberries</span><span class="onb-chip"><em></em>Банк</span></div>' +
+      '<div class="onb-lane vpn"><b>Через VPN</b><span class="onb-arrow" aria-hidden="true">←</span>' +
+      '<span class="onb-chip">Остальные сайты</span><span class="onb-chip">и приложения</span></div>' +
+      '</div>'
+    );
+  }
+  if (ui.onboardingStep === 1) {
+    return (
+      '<h2 tabindex="-1">Проверьте VPN и Kill Switch</h2>' +
+      '<p>BypassWay работает поверх вашего VPN. Если VPN-клиент включает строгий Kill Switch, он может блокировать и прямые соединения.</p>' +
+      '<div class="onb-cards">' +
+      '<div class="onb-card"><span class="onb-num">1</span><div><b>VPN запущен</b><span>Обычный туннель продолжает работать для всего остального трафика.</span></div></div>' +
+      '<div class="onb-card"><span class="onb-num">2</span><div><b>Kill Switch не мешает</b><span>Выключите его или разрешите прямой трафик на физический шлюз.</span></div></div>' +
+      '</div>'
+    );
+  }
+  return (
+    '<h2 tabindex="-1">Готово — добавьте первый сайт</h2>' +
+    '<p>Начните с готового списка популярных сервисов или введите домен вручную. Правило сразу появится в списке, и его можно будет выключить в любой момент.</p>' +
+    `<div class="onb-note">${ic("info")}<span>Если сайт грузится не полностью, откройте «Диагностика → Найти связанные домены» — часть ресурсов может жить на других доменах.</span></div>`
+  );
+}
+
+function onboardingBodyMarkup() {
+  const dots = Array.from({ length: ONB_STEPS }, (_, i) => `<i class="${i === ui.onboardingStep ? "on" : ""}"></i>`).join("");
+  return (
+    '<div class="onb-top"><div class="onb-dots" aria-hidden="true">' + dots + '</div>' +
+    `<span class="onb-counter">Шаг ${ui.onboardingStep + 1} из ${ONB_STEPS}</span></div>` +
+    `<div class="onb-step">${onbStepMarkup()}</div>`
+  );
+}
+
+function onboardingActionsMarkup() {
+  const isLast = ui.onboardingStep === ONB_STEPS - 1;
+  return (
+    '<button class="onb-skip" type="button" data-onb="skip">Пропустить</button>' +
+    '<span class="onb-spacer"></span>' +
+    `<button class="btn" type="button" data-onb="back"${ui.onboardingStep === 0 ? " disabled" : ""}>Назад</button>` +
+    `<button class="btn pri" type="button" data-onb="${isLast ? "add" : "next"}">${isLast ? "Добавить сайт" : "Далее"}</button>`
+  );
+}
+
+function paintOnboarding() {
+  openModal("Знакомство с BypassWay", "", onboardingBodyMarkup(), onboardingActionsMarkup(), {
+    onboarding: true,
+    bodyClass: "onb-body",
+  });
+  const heading = document.querySelector("#modal .onb-step h2");
+  if (heading) heading.focus({ preventScroll: true });
+}
+
+function showOnboarding() {
+  ui.onboardingStep = 0;
+  ui.onbOpen = true;
+  paintOnboarding();
+}
+
+async function ensureOnboardingCompleted() {
+  if (ui.state.onboarding_completed) return;
+  ui.state.onboarding_completed = true;
+  try {
+    await callApi("complete_onboarding");
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+async function finishOnboarding() {
+  await ensureOnboardingCompleted();
+  ui.onbOpen = false;
+}
 
 function hydrateSiteIcons(root) {
   if (!root) return;
@@ -1068,6 +1184,31 @@ const ACTIONS = {
     }
   },
 
+  async onbNext() {
+    if (ui.onboardingStep < ONB_STEPS - 1) {
+      ui.onboardingStep += 1;
+      paintOnboarding();
+    }
+  },
+
+  async onbBack() {
+    if (ui.onboardingStep > 0) {
+      ui.onboardingStep -= 1;
+      paintOnboarding();
+    }
+  },
+
+  async onbSkip() {
+    await finishOnboarding();
+    closeModal();
+    render();
+  },
+
+  async onbAdd() {
+    await finishOnboarding();
+    ACTIONS.addSite();
+  },
+
   async clearLogs() {
     try {
       await callApi("clear_logs", ui.logTab);
@@ -1169,6 +1310,12 @@ document.addEventListener("click", async (e) => {
       });
       refreshRecommendedState();
     }
+    return;
+  }
+  if (d.onb) {
+    const onbActions = { next: "onbNext", back: "onbBack", skip: "onbSkip", add: "onbAdd" };
+    const name = onbActions[d.onb];
+    if (name && ACTIONS[name]) await ACTIONS[name]();
     return;
   }
   if (d.act && ACTIONS[d.act]) {
@@ -1332,15 +1479,26 @@ document.addEventListener("keydown", (e) => {
 async function init() {
   try {
     await callApi("get_state");
+    render();
+    if (ui.state.onboarding_completed === false) {
+      showOnboarding();
+    }
   } catch (err) {
     toast(err.message);
+    render();
   }
-  render();
 }
 
 $("#modal").addEventListener("close", () => {
-  $("#modal").classList.remove("wide", "rec", "closing");
+  const wasOnboarding = ui.onbOpen;
+  ui.onbOpen = false;
+  $("#modal").classList.remove("wide", "rec", "onb", "closing");
+  $("#modal").removeAttribute("aria-labelledby");
+  $("#modal").removeAttribute("aria-label");
   $("#modal").innerHTML = "";
+  if (wasOnboarding) {
+    ensureOnboardingCompleted();
+  }
   render();
 });
 

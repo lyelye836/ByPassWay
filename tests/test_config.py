@@ -101,7 +101,7 @@ def test_config_handles_corrupted_json(tmp_path: Path) -> None:
     (tmp_path / "config.json").write_text("{broken json", encoding="utf-8")
     store = ConfigStore(data_dir=tmp_path)
     assert store.snapshot()["sites"] == []
-    assert store.snapshot()["theme"] == "light"
+    assert store.snapshot()["theme"] == "dark"
 
     backups = list(tmp_path.glob("config.corrupt-*.json"))
     assert len(backups) == 1
@@ -253,6 +253,35 @@ def test_format_logs_text_and_count_filter_by_level(tmp_path: Path) -> None:
         store.format_logs_text("unknown")
     with pytest.raises(ValueError):
         store.count_logs("unknown")
+
+
+def test_onboarding_state_default_sanitize_and_persist(tmp_path: Path) -> None:
+    import json
+
+    store = ConfigStore(data_dir=tmp_path)
+    assert store.snapshot()["onboarding_completed"] is False
+    updated = store.set_onboarding_completed()
+    assert updated["onboarding_completed"] is True
+    assert ConfigStore(data_dir=tmp_path).snapshot()["onboarding_completed"] is True
+
+    cases = [
+        ("empty_legacy", {}, False),
+        ("with_site", {"sites": [{"domain": "example.com", "route": "direct", "enabled": True}]}, True),
+        (
+            "explicit_false",
+            {"onboarding_completed": False, "sites": [{"domain": "example.com", "route": "direct", "enabled": True}]},
+            False,
+        ),
+        ("invalid", {"onboarding_completed": "yes"}, False),
+    ]
+    for name, payload, expected in cases:
+        d = tmp_path / name
+        d.mkdir()
+        (d / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+        assert ConfigStore(data_dir=d).snapshot()["onboarding_completed"] is expected, name
+
+    invalid_logs = ConfigStore(data_dir=tmp_path / "invalid").snapshot()["logs"]
+    assert any("onboarding_completed" in entry["message"] for entry in invalid_logs)
 
 
 def test_config_persists_and_sanitizes_paused_flag(tmp_path: Path) -> None:

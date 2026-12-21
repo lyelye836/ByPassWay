@@ -105,7 +105,8 @@ class Bridge:
         self._shutdown_lock = threading.Lock()
         self._shut_down = False
         self._pause_warning: str | None = None
-        self._update_lock = threading.Lock()
+        self._update_lock = threading.RLock()
+        self._update_checking = False
         self._update_info: UpdateInfo | None = None
         self._update_state: dict[str, Any] = {
             "state": "idle",
@@ -310,6 +311,13 @@ class Bridge:
             return {"report": report}
 
         return self._handle(action)
+
+    def complete_onboarding(self) -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            self._store.set_onboarding_completed()
+            return {"state": self._state_payload()}
+
+        return self._handle(action, notify=True)
 
     def set_theme(self, theme: str) -> dict[str, Any]:
         def action() -> dict[str, Any]:
@@ -606,19 +614,38 @@ class Bridge:
         def action() -> dict[str, Any]:
             with self._update_lock:
                 if self._update_state["state"] in {"downloading", "installing"}:
-                    return {"state": self._state_payload(refresh_network=False), "update": dict(self._update_state)}
+                    return {
+                        "state": self._state_payload(refresh_network=False),
+                        "update": dict(self._update_state),
+                    }
+                if self._update_checking:
+                    return {
+                        "state": self._state_payload(refresh_network=False),
+                        "update": dict(self._update_state),
+                        "message": "Проверка обновлений уже выполняется",
+                    }
+                self._update_checking = True
                 self._update_state["state"] = "checking"
                 self._update_state["error"] = None
             if not background:
-                self._emit_state_changed(self._state_payload(refresh_network=False))
+                try:
+                    self._emit_state_changed(self._state_payload(refresh_network=False))
+                except Exception:
+                    with self._update_lock:
+                        self._update_checking = False
+                        if self._update_state["state"] == "checking":
+                            self._update_state["state"] = "idle"
+                    raise
 
             try:
                 info = self._update_checker(__version__)
             except Exception as exc:
                 err_text = str(exc) or "Не удалось проверить обновления"
                 with self._update_lock:
-                    self._update_state["state"] = "error" if not background else "idle"
-                    self._update_state["error"] = err_text if not background else None
+                    self._update_checking = False
+                    if self._update_state["state"] not in {"downloading", "installing"}:
+                        self._update_state["state"] = "error" if not background else "idle"
+                        self._update_state["error"] = err_text if not background else None
                 if not background:
                     self._store.append_log("warn", f"Проверка обновлений: {err_text}")
                 return {
@@ -628,32 +655,39 @@ class Bridge:
                 }
 
             with self._update_lock:
-                self._update_info = info if info.available else None
-                self._update_state = {
-                    "state": "available" if info.available else "up_to_date",
-                    "latest_version": info.latest_version,
-                    "progress": 0,
-                    "notes": info.notes,
-                    "release_url": info.release_url,
-                    "error": None,
-                    "can_auto_install": info.can_auto_install,
-                    "install_mode": info.install_mode,
-                }
+                self._update_checking = False
+                # A download/install may have started while the check was in flight.
+                # Never overwrite that live state with a stale "available" snapshot.
+                install_in_progress = self._update_state["state"] in {"downloading", "installing"}
+                if not install_in_progress:
+                    self._update_info = info if info.available else None
+                    self._update_state = {
+                        "state": "available" if info.available else "up_to_date",
+                        "latest_version": info.latest_version,
+                        "progress": 0,
+                        "notes": info.notes,
+                        "release_url": info.release_url,
+                        "error": None,
+                        "can_auto_install": info.can_auto_install,
+                        "install_mode": info.install_mode,
+                    }
                 snapshot_upd = dict(self._update_state)
 
-            if info.available:
+            if not install_in_progress and info.available:
                 self._store.append_log("action", f"Доступно обновление BypassWay v{info.latest_version}")
                 auto_install = bool(self._store.snapshot().get("updates", {}).get("auto_install", False))
                 if background and auto_install and info.can_auto_install and not self._shut_down:
                     self.install_update()
+            if install_in_progress:
+                message = "Установка обновления уже выполняется"
+            elif info.available:
+                message = f"Доступна версия {info.latest_version}"
+            else:
+                message = f"Установлена актуальная версия ({info.current_version})"
             return {
                 "state": self._state_payload(refresh_network=False),
                 "update": snapshot_upd,
-                "message": (
-                    f"Доступна версия {info.latest_version}"
-                    if info.available
-                    else f"Установлена актуальная версия ({info.current_version})"
-                ),
+                "message": message,
             }
 
         return self._handle(action, notify=True)
@@ -682,13 +716,31 @@ class Bridge:
                 self._update_state["progress"] = 0
                 self._update_state["error"] = None
 
-            self._emit_state_changed(self._state_payload(refresh_network=False))
+            def _rollback_start() -> None:
+                with self._update_lock:
+                    if self._update_state["state"] == "downloading":
+                        self._update_state["state"] = "available" if info.available else "idle"
+                        self._update_state["progress"] = 0
+
+            # Snapshot and emit the initial state BEFORE the worker can push progress,
+            # so the UI never receives an older progress value after a newer one.
+            try:
+                initial_state = self._state_payload(refresh_network=False)
+                self._emit_state_changed(initial_state)
+            except Exception:
+                _rollback_start()
+                raise
 
             def _worker() -> None:
                 try:
                     def on_progress(pct: int) -> None:
+                        bounded = max(0, min(100, int(pct)))
                         with self._update_lock:
-                            self._update_state["progress"] = pct
+                            if self._update_state["state"] != "downloading":
+                                return
+                            if bounded <= int(self._update_state.get("progress", 0)):
+                                return
+                            self._update_state["progress"] = bounded
                         self._emit_state_changed(self._state_payload(refresh_network=False))
 
                     artifact = self._update_downloader(
@@ -720,13 +772,17 @@ class Bridge:
                     self._store.append_log("error", f"Обновление: {err_text}")
                     self._emit_state_changed(self._state_payload(refresh_network=False))
 
-            threading.Thread(target=_worker, name="BypassWayUpdateInstall", daemon=True).start()
+            try:
+                threading.Thread(target=_worker, name="BypassWayUpdateInstall", daemon=True).start()
+            except Exception:
+                _rollback_start()
+                raise
             return {
-                "state": self._state_payload(refresh_network=False),
+                "state": initial_state,
                 "message": f"Загрузка BypassWay v{info.latest_version}…",
             }
 
-        return self._handle(action, notify=True)
+        return self._handle(action, notify=False)
 
     def open_release_page(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:

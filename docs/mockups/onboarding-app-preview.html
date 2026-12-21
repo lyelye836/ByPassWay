@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BypassWay — предпросмотр онбординга в реальном UI</title>
+<!--
+  Автономный предпросмотр настоящего интерфейса BypassWay (index.html + app.js + style.css)
+  с заглушкой pywebview.api. Нужен только для просмотра онбординга в браузере:
+  в приложение и релиз не входит. Состояние хранится в памяти страницы, F5 — начать заново.
+-->
+<link rel="stylesheet" href="../../src/bypassway/ui/style.css">
+</head>
+<body>
+<div class="shell" id="shell">
+  <header id="titlebar" class="titlebar" hidden>
+    <div class="tb-drag" id="tbDrag"></div>
+    <button class="tb-update" id="tbUpdateBtn" type="button" hidden></button>
+    <div class="tb-btns">
+      <button class="tb-btn" type="button" data-win="min" title="Свернуть" aria-label="Свернуть"></button>
+      <button class="tb-btn" type="button" data-win="max" title="Развернуть" aria-label="Развернуть"></button>
+      <button class="tb-btn close" type="button" data-win="close" title="Закрыть" aria-label="Закрыть"></button>
+    </div>
+  </header>
+  <div class="app">
+    <aside>
+      <div class="brand"><i id="logo"></i><span class="lb">BypassWay</span></div>
+      <div id="nav"></div>
+      <div class="sp"></div>
+      <button class="foot" id="pauseBtn" type="button"></button>
+      <button class="foot" id="theme" type="button"></button>
+      <button class="foot" id="quit" type="button" title="Выйти из BypassWay"></button>
+    </aside>
+    <main id="main"></main>
+  </div>
+</div>
+<div class="resize-edges" id="resizeEdges" hidden>
+  <div class="re re-n" data-hit="12"></div>
+  <div class="re re-s" data-hit="15"></div>
+  <div class="re re-w" data-hit="10"></div>
+  <div class="re re-e" data-hit="11"></div>
+  <div class="re re-nw" data-hit="13"></div>
+  <div class="re re-ne" data-hit="14"></div>
+  <div class="re re-sw" data-hit="16"></div>
+  <div class="re re-se" data-hit="17"></div>
+</div>
+<dialog id="modal" class="md"></dialog>
+
+<script>
+(function () {
+  const baseState = {
+    version: "0.1.5.5",
+    theme: "dark",
+    paused: false,
+    pause_warning: null,
+    onboarding_completed: false,
+    updates: { auto_check: true, auto_install: false },
+    update: { state: "idle", latest_version: null, progress: 0, notes: "", release_url: "", error: null, can_auto_install: false },
+    sites: [],
+    apps: [],
+    dns: { enabled: true, interval_minutes: 5 },
+    quic_fallback: true,
+    close_action: "tray",
+    autostart: false,
+    logs: [],
+    recommended: [
+      {
+        group: "Государство",
+        sites: [
+          { name: "Госуслуги", domain: "gosuslugi.ru" },
+          { name: "mos.ru", domain: "mos.ru" },
+          { name: "ФНС", domain: "nalog.gov.ru" },
+        ],
+      },
+      {
+        group: "Маркетплейсы",
+        sites: [
+          { name: "Wildberries", domain: "wildberries.ru" },
+          { name: "Ozon", domain: "ozon.ru" },
+          { name: "Яндекс Маркет", domain: "market.yandex.ru" },
+        ],
+      },
+    ],
+    recommended_catalog_version: "2026-12-21",
+    network: {
+      gateway: "192.168.1.1",
+      adapter: "Wi-Fi",
+      local_ip: "192.168.1.90",
+      local_ip6: "Отсутствует",
+      vpn: "Обнаружен (TAP-Windows)",
+      is_admin: true,
+      external_routes_count: 0,
+    },
+    titlebar_mode: "custom",
+    packet_stats: {},
+    data_dir: "C:\\preview",
+  };
+
+  let state = JSON.parse(JSON.stringify(baseState));
+  const nowTime = () => new Date().toTimeString().slice(0, 5);
+  const cloneState = () => JSON.parse(JSON.stringify(state));
+
+  function normalizeDomain(raw) {
+    let value = String(raw || "").trim().toLowerCase();
+    if (!value) return "";
+    if (value.includes("://")) {
+      try { value = new URL(value).hostname; } catch (_) { return ""; }
+    }
+    value = value.replace(/^www\./, "").replace(/\.$/, "");
+    return value;
+  }
+
+  const handlers = {
+    async get_state() {
+      return { ok: true, state: cloneState() };
+    },
+    async complete_onboarding() {
+      state.onboarding_completed = true;
+      return { ok: true, state: cloneState() };
+    },
+    async add_site(domain, route, includeSubdomains) {
+      const d = normalizeDomain(domain);
+      if (!d || !d.includes(".")) {
+        return { ok: false, error: "Введите домен, например example.com" };
+      }
+      if (state.sites.some((s) => s.domain === d)) {
+        return { ok: false, error: "Этот сайт уже есть в списке" };
+      }
+      state.sites.push({
+        domain: d,
+        route: route === "vpn" ? "vpn" : "direct",
+        enabled: true,
+        include_subdomains: Boolean(includeSubdomains),
+        linked_domains: [],
+        status:
+          route === "vpn"
+            ? { state: "vpn", text: "Через VPN", ips: [] }
+            : { state: "active", text: "2 IPv4 · активен", ips: [] },
+      });
+      state.logs.unshift({ time: nowTime(), level: "action", message: "Добавлено правило: " + d });
+      return { ok: true, state: cloneState(), added: 1 };
+    },
+    async add_recommended_sites(domains) {
+      let added = 0;
+      for (const raw of domains || []) {
+        const res = await handlers.add_site(raw, "direct", true);
+        if (res.ok) added += 1;
+      }
+      return { ok: true, state: cloneState(), added };
+    },
+    async toggle_site(domain) {
+      const s = state.sites.find((x) => x.domain === domain);
+      if (s) s.enabled = !s.enabled;
+      return { ok: true, state: cloneState() };
+    },
+    async remove_site(domain) {
+      state.sites = state.sites.filter((x) => x.domain !== domain);
+      return { ok: true, state: cloneState() };
+    },
+    async set_site_route(domain, route) {
+      const s = state.sites.find((x) => x.domain === domain);
+      if (s) {
+        s.route = route === "vpn" ? "vpn" : "direct";
+        s.status =
+          s.route === "vpn"
+            ? { state: "vpn", text: "Через VPN", ips: [] }
+            : { state: "active", text: "2 IPv4 · активен", ips: [] };
+      }
+      return { ok: true, state: cloneState() };
+    },
+    async set_theme(theme) {
+      state.theme = theme === "dark" ? "dark" : "light";
+      return { ok: true, state: cloneState() };
+    },
+    async refresh_dns_now() {
+      const message = "DNS проверен (сайтов: " + state.sites.length + ", +маршрутов: 0, -маршрутов: 0)";
+      state.logs.unshift({ time: nowTime(), level: "action", message });
+      return { ok: true, state: cloneState(), message };
+    },
+    async refresh_network() {
+      return { ok: true, state: cloneState() };
+    },
+    async toggle_pause() {
+      state.paused = !state.paused;
+      return { ok: true, state: cloneState() };
+    },
+  };
+
+  window.pywebview = {
+    api: new Proxy(handlers, {
+      get(target, name) {
+        if (name in target) return target[name];
+        return async () => ({ ok: true, state: cloneState() });
+      },
+    }),
+  };
+})();
+</script>
+<script src="../../src/bypassway/ui/app.js"></script>
+</body>
+</html>

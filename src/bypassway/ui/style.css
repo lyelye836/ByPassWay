@@ -1552,3 +1552,235 @@ dialog.md.rec {
     flex: 1 1 100%;
   }
 }
+
+
+/* ---------- Онбординг (первый запуск, вариант B) ---------- */
+
+.md.onb > h3,
+.md.onb > p.s {
+  display: none;
+}
+
+dialog.md.onb {
+  width: min(560px, calc(100vw - 24px));
+  padding: 18px 20px 16px;
+  max-height: 90vh;
+}
+
+.md.onb .body {
+  margin: 0 0 12px;
+  gap: 0;
+  overflow: auto;
+}
+
+.md.onb .acts {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.onb-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.onb-dots {
+  display: inline-flex;
+  gap: 6px;
+  flex: 1;
+}
+
+.onb-dots i {
+  width: 22px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background-color var(--dur-fast) var(--ease-std);
+}
+
+.onb-dots i.on {
+  background: var(--ac);
+}
+
+.onb-counter {
+  color: var(--tx2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.onb-step h2 {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+  margin-bottom: 8px;
+  outline: none;
+}
+
+.onb-step p {
+  color: var(--tx2);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.onb-illus {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  display: grid;
+  gap: 8px;
+}
+
+.onb-lane {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.onb-lane b {
+  font-weight: 600;
+  margin-right: 2px;
+}
+
+.onb-lane.direct {
+  border-style: solid;
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, transparent);
+}
+
+.onb-lane.vpn {
+  background: var(--sub);
+}
+
+.onb-arrow {
+  color: var(--tx2);
+}
+
+.onb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--pane);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.onb-chip em {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  display: inline-block;
+}
+
+.onb-cards {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.onb-card {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+
+.onb-num {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--ac);
+  color: var(--ac-tx);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.onb-card b {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.onb-card div span {
+  display: block;
+  color: var(--tx2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.onb-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 14px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--sub);
+  color: var(--tx2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.onb-note svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--ac);
+}
+
+.onb-spacer {
+  flex: 1;
+}
+
+.onb-skip {
+  border: 0;
+  background: none;
+  color: var(--tx2);
+  font-size: 13px;
+  cursor: pointer;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.onb-skip:hover {
+  background: var(--hover);
+  color: var(--tx);
+}
+
+@media (max-width: 520px) {
+  dialog.md.onb {
+    padding: 14px;
+  }
+
+  .md.onb .acts {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onb-dots i {
+    transition: none;
+  }
+}

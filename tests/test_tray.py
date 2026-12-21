@@ -102,6 +102,7 @@ def test_summarize_tray_state_and_tooltip() -> None:
         "active_sites": 1,
         "active_apps": 1,
     }
+    assert summarize_tray_state({})["theme"] == "dark"
     assert format_tray_tooltip({"sites": [{"enabled": True, "route": "direct"}], "apps": []}) == (
         "BypassWay · сайтов: 1, прилож.: 0"
     )

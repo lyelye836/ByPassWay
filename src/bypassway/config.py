@@ -51,7 +51,7 @@ def default_data_dir() -> Path:
 
 def default_state() -> dict:
     return {
-        "theme": "light",
+        "theme": "dark",
         "sites": [],
         "apps": [],
         "dns": {"enabled": True, "interval_minutes": 5},
@@ -59,6 +59,7 @@ def default_state() -> dict:
         "close_action": "tray",
         "autostart": False,
         "paused": False,
+        "onboarding_completed": False,
         "updates": {"auto_check": True, "auto_install": False},
         "logs": [],
     }
@@ -365,6 +366,15 @@ def _sanitize_state(raw: object, repairs: list[str] | None = None) -> dict:
         if not isinstance(item.get("enabled", True), bool) and repairs is not None:
             repairs.append(f"{raw_path}: некорректный enabled → false")
 
+    if "onboarding_completed" in raw:
+        onboarding = raw.get("onboarding_completed")
+        base["onboarding_completed"] = _coerce_enabled(onboarding, False)
+        if not isinstance(onboarding, bool) and repairs is not None:
+            repairs.append("onboarding_completed: некорректное значение → false")
+    else:
+        # Older configs: existing users with rules skip the first-run wizard.
+        base["onboarding_completed"] = bool(base["sites"] or base["apps"])
+
     for item in raw.get("logs", []) if isinstance(raw.get("logs"), list) else []:
         if not isinstance(item, dict):
             continue
@@ -482,6 +492,13 @@ class ConfigStore:
             del self._state["logs"][MAX_LOG_ENTRIES:]
             if save:
                 self._save()
+
+    def set_onboarding_completed(self) -> dict:
+        with self._lock:
+            if not self._state.get("onboarding_completed"):
+                self._state["onboarding_completed"] = True
+                self._save()
+            return self.snapshot()
 
     def set_theme(self, theme: str) -> dict:
         if theme not in VALID_THEMES:

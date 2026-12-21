@@ -72,7 +72,7 @@ def summarize_tray_state(state: dict[str, Any] | None) -> dict[str, Any]:
     apps = data.get("apps") or []
     active_sites = sum(1 for s in sites if s.get("enabled") and s.get("route") == "direct")
     active_apps = sum(1 for a in apps if a.get("enabled") and a.get("route") == "direct")
-    theme = "dark" if data.get("theme") == "dark" else "light"
+    theme = "light" if data.get("theme") == "light" else "dark"
     return {
         "theme": theme,
         "active_sites": active_sites,

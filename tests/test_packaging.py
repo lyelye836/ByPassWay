@@ -161,6 +161,26 @@ def test_release_workflow_pins_node24_actions_and_inno_setup() -> None:
     assert "BYPASSWAY_ISCC" in wf
 
 
+def test_update_progress_merge_guard_present() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "src" / "bypassway" / "ui" / "app.js").read_text(encoding="utf-8")
+    assert "function mergeUpdateState" in app_js
+    assert "Math.max(Number(n.progress)" in app_js
+    assert "staleWhileBusy" in app_js
+    assert f's.version || "{__version__}"' in app_js
+    assert '"0.1.5.4"' not in app_js
+
+
+def test_onboarding_ui_wired_to_first_run_state() -> None:
+    root = Path(__file__).resolve().parents[1]
+    app_js = (root / "src" / "bypassway" / "ui" / "app.js").read_text(encoding="utf-8")
+    style_css = (root / "src" / "bypassway" / "ui" / "style.css").read_text(encoding="utf-8")
+    for needle in ("showOnboarding", "onboarding_completed === false", "complete_onboarding", "data-onb", "onb-dots"):
+        assert needle in app_js
+    for needle in (".md.onb", ".onb-lane.direct", ".onb-dots i.on", ".onb-card"):
+        assert needle in style_css
+
+
 def test_ui_and_webview_startup_settings() -> None:
     root = Path(__file__).resolve().parents[1]
     index_html = (root / "src" / "bypassway" / "ui" / "index.html").read_text(encoding="utf-8")

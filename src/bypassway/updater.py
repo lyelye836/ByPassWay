@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import base64
 import hashlib
 import hmac
 import json
@@ -364,6 +365,142 @@ def _shell_execute_open(path: str, parameters: str, workdir: str) -> int:
     return int(ctypes.windll.shell32.ShellExecuteW(None, "open", path, parameters, workdir, 0))
 
 
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK = 0x00000800
+_JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK = 0x00001000
+_JOB_NOT_IN_JOB = -1
+
+
+def _job_limit_flags() -> int | None:
+    """Return LimitFlags of the current job, _JOB_NOT_IN_JOB if confirmed not in a job,
+    or None when the job status could not be determined."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
+        kernel32.IsProcessInJob.restype = wintypes.BOOL
+        in_job = wintypes.BOOL()
+        if not kernel32.IsProcessInJob(kernel32.GetCurrentProcess(), None, ctypes.byref(in_job)):
+            return None
+        if not in_job.value:
+            return _JOB_NOT_IN_JOB
+
+        class _BasicLimitInformation(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_ulonglong),
+                ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong),
+                ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong),
+                ("OtherTransferCount", ctypes.c_ulonglong),
+            ]
+
+        class _ExtendedLimitInformation(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimitInformation),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32.QueryInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+        info = _ExtendedLimitInformation()
+        returned = wintypes.DWORD(0)
+        if not kernel32.QueryInformationJobObject(
+            None, 9, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(returned)
+        ):
+            return None
+        return int(info.BasicLimitInformation.LimitFlags)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _job_flags_allow_breakaway(flags: int | None) -> bool:
+    """True only when confirmed safe: not in a job, or the job permits breakaway."""
+    if flags is None:
+        return False
+    if flags == _JOB_NOT_IN_JOB:
+        return True
+    return bool(flags & (_JOB_OBJECT_LIMIT_BREAKAWAY_OK | _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
+
+
+def _encode_powershell(script: str) -> str:
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def _launch_installed_helper_via_wmi(
+    script_text: str,
+    *,
+    powershell_exe: str | None = None,
+    runner: Callable[..., object] | None = None,
+) -> None:
+    """Launch the detached helper through WMI so it survives a restrictive job object."""
+    ps_exe = powershell_exe or _powershell_exe()
+    helper_encoded = _encode_powershell(script_text)
+    helper_cmd = (
+        f'"{ps_exe}" -NoProfile -NonInteractive -WindowStyle Hidden '
+        f"-ExecutionPolicy Bypass -EncodedCommand {helper_encoded}"
+    )
+    escaped = helper_cmd.replace("'", "''")
+    outer = (
+        "$ErrorActionPreference = 'Stop'; "
+        f"$cmd = '{escaped}'; "
+        "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd }; "
+        'if ($null -eq $r -or $r.ReturnValue -ne 0) { throw "Win32_Process.Create failed: $($r.ReturnValue)" }'
+    )
+    command = [
+        ps_exe,
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        _encode_powershell(outer),
+    ]
+    run = runner or subprocess.run
+    try:
+        result = run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise OSError(f"WMI launcher failed: {exc}") from exc
+    if getattr(result, "returncode", 1) != 0:
+        detail = (getattr(result, "stderr", "") or getattr(result, "stdout", "") or "").strip()
+        raise OSError(f"WMI launcher failed: {detail or 'unknown error'}")
+
+
 def launch_update(
     artifact_path: Path,
     install_mode: InstallMode,
@@ -372,6 +509,8 @@ def launch_update(
     pid: int | None = None,
     popen: Callable[..., object] = subprocess.Popen,
     shell_execute: Callable[[str, str, str], int] | None = None,
+    job_limit_flags: Callable[[], int | None] | None = None,
+    wmi_launcher: Callable[[str], None] | None = None,
 ) -> None:
     """Launch the verified installer or detached replacement helper for the current install mode."""
     creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -401,27 +540,66 @@ def launch_update(
                 f"Remove-Item -LiteralPath {_ps_quote(str(run_dir))} -Recurse -Force -ErrorAction SilentlyContinue",
             ]
         )
+        job_flags = (job_limit_flags or _job_limit_flags)()
+        if job_flags is None:
+            # Unknown job status: fail closed. Breakaway launches (helper/direct with
+            # CREATE_BREAKAWAY_FROM_JOB) are still safe attempts; ShellExecute/startfile
+            # and a plain child are not allowed because they may die with the app.
+            in_job = True
+            allows_breakaway = True
+        else:
+            in_job = job_flags != _JOB_NOT_IN_JOB
+            allows_breakaway = _job_flags_allow_breakaway(job_flags)
+        if allows_breakaway:
+            try:
+                script_path.write_text(script_text, encoding="utf-8-sig")
+                popen(
+                    [
+                        _powershell_exe(),
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(script_path),
+                    ],
+                    close_fds=True,
+                    creationflags=base_flags | breakaway,
+                )
+                _update_launch_log(f"Started installer helper with breakaway: {script_path}")
+                return
+            except OSError as exc:
+                _update_launch_log(f"Installer helper launch failed: {exc}; trying WMI launch")
+        else:
+            _update_launch_log("Current Windows job forbids breakaway; trying WMI launch")
+
+        # WMI creates the helper outside our job object; a plain child (or a
+        # ShellExecute child) would be killed when the job closes with BypassWay.
+        wmi = wmi_launcher or _launch_installed_helper_via_wmi
         try:
-            script_path.write_text(script_text, encoding="utf-8-sig")
-            popen(
-                [
-                    _powershell_exe(),
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                    str(script_path),
-                ],
-                close_fds=True,
-                creationflags=base_flags | breakaway,
-            )
-            _update_launch_log(f"Started installer helper with breakaway: {script_path}")
+            wmi(script_text)
+            _update_launch_log("Started installer helper via WMI")
             return
         except OSError as exc:
-            _update_launch_log(f"Installer helper launch failed: {exc}; trying direct launch")
+            _update_launch_log(f"WMI installer launch failed: {exc}")
+
+        if in_job:
+            # Any child started inside a job must explicitly break away; ShellExecute
+            # and a plain Popen cannot do that and may die together with BypassWay.
+            if allows_breakaway:
+                try:
+                    popen([str(artifact_path), *args], close_fds=True, creationflags=base_flags | breakaway)
+                    _update_launch_log(f"Started installer directly with breakaway: {artifact_path}")
+                    return
+                except OSError as exc:
+                    _update_launch_log(f"Direct installer launch with breakaway failed: {exc}")
+            raise OSError(
+                "Не удалось запустить установщик обновления: приложение работает в задании Windows "
+                "(Job Object), которое может завершить дочерние процессы. Закройте BypassWay и "
+                "установите обновление вручную."
+            )
 
         try:
             popen([str(artifact_path), *args], close_fds=True, creationflags=base_flags)
