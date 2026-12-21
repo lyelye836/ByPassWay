@@ -157,6 +157,7 @@ def test_release_workflow_pins_node24_actions_and_inno_setup() -> None:
     assert "choco install innosetup" not in wf
     assert "innosetup-6.7.4.exe" in wf
     assert "A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C" in wf
+    assert "Compiler engine version: Inno Setup" in wf
     assert "BYPASSWAY_ISCC" in wf
 
 

@@ -56,13 +56,33 @@ jobs:
           if (-not (Test-Path -LiteralPath $iscc)) {
             throw "ISCC.exe not found after installing Inno Setup $version into $installDir"
           }
-          $productVersion = (Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion
-          if ($productVersion -notlike "$version*") {
-            throw "Unexpected Inno Setup compiler version: $productVersion"
+          $probeDir = Join-Path $env:RUNNER_TEMP 'InnoSetup-probe'
+          New-Item -ItemType Directory -Force -Path $probeDir | Out-Null
+          $probeIss = Join-Path $probeDir 'probe.iss'
+          @'
+          [Setup]
+          AppName=BypassWayProbe
+          AppVersion=1.0
+          DefaultDirName={tmp}\BypassWayProbe
+          OutputDir=.
+          OutputBaseFilename=probe
+          '@ | Set-Content -LiteralPath $probeIss -Encoding utf8
+          Push-Location -LiteralPath $probeDir
+          try {
+            $probeOut = (& $iscc $probeIss 2>&1 | Out-String)
+            $probeCode = $LASTEXITCODE
+          } finally {
+            Pop-Location
+          }
+          if ($probeCode -ne 0) {
+            throw "Inno Setup probe compile failed: $probeOut"
+          }
+          if ($probeOut -notmatch [regex]::Escape("Compiler engine version: Inno Setup $version")) {
+            throw "Unexpected Inno Setup compiler version: $probeOut"
           }
           Add-Content -Path $env:GITHUB_PATH -Value $installDir
           Add-Content -Path $env:GITHUB_ENV -Value "BYPASSWAY_ISCC=$iscc"
-          Write-Host "Inno Setup compiler: $iscc ($productVersion)"
+          Write-Host "Inno Setup compiler: $iscc (verified $version)"
 
       - name: Build Windows packages
         shell: pwsh
