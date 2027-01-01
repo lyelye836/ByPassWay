@@ -513,7 +513,11 @@ def launch_update(
     wmi_launcher: Callable[[str], None] | None = None,
 ) -> None:
     """Launch the verified installer or detached replacement helper for the current install mode."""
-    creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    # DETACHED_PROCESS must NOT be set here: powershell.exe started with
+    # DETACHED_PROCESS (and no inherited console) exits immediately without
+    # running the -File script, so the update helper silently does nothing.
+    # CREATE_NO_WINDOW gives it a windowless console that works with -File.
+    creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     exe_path = (current_exe or Path(sys.executable)).resolve(strict=False)
     cur_pid = os.getpid() if pid is None else pid
 

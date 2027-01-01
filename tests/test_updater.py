@@ -199,6 +199,49 @@ def test_launch_update_installed_runs_detached_helper_waiting_for_exit(tmp_path:
     assert str(setup_exe) in text
     assert "-Wait" in text
     assert kwargs["creationflags"] & 0x01000000
+    # DETACHED_PROCESS makes powershell.exe exit without running -File scripts.
+    assert not kwargs["creationflags"] & 0x00000008
+    assert kwargs["creationflags"] & 0x08000000
+
+
+def test_launch_update_helpers_avoid_detached_process(tmp_path: Path) -> None:
+    calls: list[dict] = []
+
+    def fake_popen(cmd, **kwargs):
+        calls.append(kwargs)
+        return object()
+
+    def unexpected_wmi(_script: str) -> None:
+        raise AssertionError("unexpected WMI")
+
+    setup_exe = tmp_path / "BypassWay-v0.1.5.6-windows-setup.exe"
+    setup_exe.write_bytes(b"MZ")
+    updater.launch_update(
+        setup_exe, "installed", pid=99999, popen=fake_popen,
+        job_limit_flags=lambda: updater._JOB_NOT_IN_JOB, wmi_launcher=unexpected_wmi,
+    )
+    assert len(calls) == 1
+    flags = calls[0]["creationflags"]
+    assert not flags & 0x00000008  # DETACHED_PROCESS breaks powershell -File
+    assert flags & 0x08000000  # CREATE_NO_WINDOW
+    assert flags & 0x01000000  # CREATE_BREAKAWAY_FROM_JOB
+
+    calls.clear()
+    port_dir = tmp_path / "app_portable"
+    port_dir.mkdir()
+    cur_exe = port_dir / "BypassWay.exe"
+    cur_exe.write_bytes(b"old")
+    stage = tmp_path / "stage_port_for_flags"
+    stage.mkdir()
+    zip_path = stage / "BypassWay-v0.1.5.6-windows-portable.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("BypassWay/BypassWay.exe", b"new-exe")
+    updater.launch_update(zip_path, "portable", current_exe=cur_exe, pid=99999, popen=fake_popen)
+    assert len(calls) == 1
+    flags = calls[0]["creationflags"]
+    assert not flags & 0x00000008
+    assert flags & 0x08000000
+    assert flags & 0x01000000
 
 
 def test_launch_update_installed_falls_back_to_shell(tmp_path: Path) -> None:
