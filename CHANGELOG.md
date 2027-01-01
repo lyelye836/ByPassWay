@@ -2,6 +2,15 @@
 
 ## Русский
 
+### 0.1.5.6 — 2027-01-01
+
+- В списке сайтов убраны плашки «*.домен» и «+N связ.» — поддомены и связанные домены по-прежнему настраиваются в «Диагностике».
+- Конфликты маршрутов теперь можно исправить из интерфейса: строка «конфликт маршрута» открывает диагностику с разделом «Конфликты маршрутов» (IP, интерфейс, шлюз, метрика) и кнопкой «Исправить» с подтверждением; в списке сайтов появляется баннер с кнопкой «Исправить все».
+- Новый API `resolve_route_conflicts`: удаляет конкурирующие /32-маршруты только для IP включённых прямых сайтов в состоянии конфликта, затем пересинхронизирует маршруты; при частичном удалении всегда возвращает актуальное состояние.
+- Обычная синхронизация больше не удаляет «похожие на свои» маршруты автоматически — только явное действие пользователя с подтверждением.
+- Уточнено предупреждение диагностики: «конкурирующий /32 маршрут через другой шлюз или интерфейс».
+- Окно диагностики больше не прокручивается вниз при открытии.
+
 ### 0.1.5.5 — 2026-12-21
 
 - Онбординг при первом запуске (вариант B): пошаговый слайдер из 3 шагов с кнопками «Пропустить / Назад / Далее» и переходом к добавлению сайта; флаг `onboarding_completed` сохраняется в конфиге (для старых конфигов с уже добавленными правилами онбординг пропускается).
@@ -89,6 +98,15 @@
 ---
 
 ## English
+
+### 0.1.5.6 — 2027-01-01
+
+- Removed the `*.домен` and `+N связ.` pills from the Sites list; subdomains and linked domains are still configured in Diagnostics.
+- Route conflicts can now be fixed from the UI: the "route conflict" status line opens Diagnostics with a Conflicts section (IP, interface, gateway, metric) and a confirmed Fix button; the Sites view shows a banner with "Fix all".
+- New `resolve_route_conflicts` API: removes competing /32 routes only for IPs of enabled direct sites that are in a conflict state, then resyncs routes; after partial deletions it always returns the up-to-date state.
+- Regular sync no longer auto-deletes "looks-like-ours" routes; only an explicit confirmed user action removes them.
+- Clarified the diagnostics warning wording (competing /32 route via another gateway or interface).
+- The diagnostics modal no longer scrolls down when opened.
 
 ### 0.1.5.5 — 2026-12-21
 
