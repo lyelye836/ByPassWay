@@ -149,6 +149,176 @@ def test_bridge_site_and_theme_roundtrip(tmp_path: Path) -> None:
     assert back["state"]["theme"] == "dark"
 
 
+def test_bridge_resolve_route_conflicts(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from bypassway.network import RouteEntry
+
+    class _MutatingBackend:
+        def __init__(self, snapshot: NetworkSnapshot) -> None:
+            self.snapshot_state = snapshot
+            self.deleted: list[tuple[str, str]] = []
+
+        def snapshot(self) -> NetworkSnapshot:
+            return self.snapshot_state
+
+        def add_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            self.snapshot_state = replace(
+                self.snapshot_state,
+                routes=self.snapshot_state.routes
+                + (RouteEntry(interface_index, interface_luid, f"{ip}/32", gateway, metric),),
+            )
+
+        def delete_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            self.deleted.append((ip, gateway))
+            self.snapshot_state = replace(
+                self.snapshot_state,
+                routes=tuple(r for r in self.snapshot_state.routes if r.prefix != f"{ip}/32"),
+            )
+
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=("TAP-Windows",),
+        vpn_status="Обнаружен (TAP-Windows)",
+        routes=(RouteEntry(11, 1100, "93.184.216.34/32", "10.0.0.1", metric=0),),
+    )
+    backend = _MutatingBackend(snap)
+    routes = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: ["93.184.216.34"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeDivert(),
+        conn_provider=lambda kind="inet": [],
+    )
+    bridge = Bridge(store, routes=routes, packet_engine=engine, autostart_checker=lambda: False)
+
+    added = bridge.add_site("example.com", "direct")
+    assert added["ok"] is True
+    site = added["state"]["sites"][0]
+    assert site["status"]["conflict"] is True
+
+    # Backend refuses malformed, unknown, and non-direct targets before touching routes.
+    assert bridge.resolve_route_conflicts(123)["ok"] is False
+    assert bridge.resolve_route_conflicts("unknown.example")["ok"] is False
+    vpn = bridge.set_site_route("example.com", "vpn")
+    assert vpn["ok"] is True
+    blocked = bridge.resolve_route_conflicts("example.com")
+    assert blocked["ok"] is False
+    assert backend.deleted == []
+    direct_again = bridge.set_site_route("example.com", "direct")
+    assert direct_again["state"]["sites"][0]["status"]["conflict"] is True
+
+    fixed = bridge.resolve_route_conflicts("")
+    assert fixed["ok"] is True
+    assert fixed["removed"] == 1
+    assert fixed["remaining"] == 0
+    assert "исправлены" in fixed["message"]
+    site = fixed["state"]["sites"][0]
+    assert site["status"]["state"] == "active"
+    assert not site["status"].get("conflict")
+    assert backend.deleted == [("93.184.216.34", "10.0.0.1")]
+
+    # A healthy site has nothing to fix and must not delete anything.
+    noop = bridge.resolve_route_conflicts("example.com")
+    assert noop["ok"] is True
+    assert noop["removed"] == 0
+    assert noop["message"] == "Конфликтов маршрутов нет"
+    assert backend.deleted == [("93.184.216.34", "10.0.0.1")]
+
+    again = bridge.resolve_route_conflicts("")
+    assert again["ok"] is True
+    assert again["message"] == "Конфликтов маршрутов нет"
+
+    missing = bridge.resolve_route_conflicts("unknown.example")
+    assert missing["ok"] is False
+
+
+def test_bridge_resolve_route_conflicts_syncs_after_partial_permission_error(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from bypassway.network import RouteEntry
+
+    class _PartialDenyBackend:
+        def __init__(self, snapshot: NetworkSnapshot) -> None:
+            self.snapshot_state = snapshot
+            self.deleted: list[tuple[str, str]] = []
+            self.added: list[tuple[str, str]] = []
+            self.delete_calls = 0
+
+        def snapshot(self) -> NetworkSnapshot:
+            return self.snapshot_state
+
+        def add_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            self.added.append((ip, gateway))
+            self.snapshot_state = replace(
+                self.snapshot_state,
+                routes=self.snapshot_state.routes
+                + (RouteEntry(interface_index, interface_luid, f"{ip}/32", gateway, metric),),
+            )
+
+        def delete_host_route(self, interface_luid, interface_index, ip, gateway, metric=BYPASSWAY_METRIC) -> None:
+            self.delete_calls += 1
+            if self.delete_calls > 1:
+                raise PermissionError("Требуются права администратора")
+            self.deleted.append((ip, gateway))
+            self.snapshot_state = replace(
+                self.snapshot_state,
+                routes=tuple(r for r in self.snapshot_state.routes if r.prefix != f"{ip}/32"),
+            )
+
+    store = ConfigStore(data_dir=tmp_path)
+    snap = NetworkSnapshot(
+        gateway="192.168.1.1",
+        interface_index=8,
+        interface_luid=800,
+        adapter_name="Wi-Fi",
+        local_ip="192.168.1.90",
+        local_ip6=None,
+        vpn_interfaces=("TAP-Windows",),
+        vpn_status="Обнаружен (TAP-Windows)",
+        routes=(
+            RouteEntry(11, 1100, "93.184.216.34/32", "10.0.0.1", metric=0),
+            RouteEntry(11, 1100, "93.184.216.35/32", "10.0.0.1", metric=0),
+        ),
+    )
+    backend = _PartialDenyBackend(snap)
+    routes = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda d: ["93.184.216.34", "93.184.216.35"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    engine = PacketEngine(
+        store,
+        divert_factory=lambda *a, **kw: _FakeDivert(),
+        conn_provider=lambda kind="inet": [],
+    )
+    bridge = Bridge(store, routes=routes, packet_engine=engine, autostart_checker=lambda: False)
+    assert bridge.add_site("example.com", "direct")["ok"] is True
+
+    fixed = bridge.resolve_route_conflicts("example.com")
+
+    assert fixed["ok"] is True
+    assert fixed["removed"] == 1
+    assert fixed["failed"] == 1
+    assert fixed["remaining"] == 1
+    assert "права администратора" in fixed["message"]
+    # The deleted route was recreated by the resync that must run before returning.
+    assert ("93.184.216.34", "192.168.1.1") in backend.added
+    site = fixed["state"]["sites"][0]
+    assert site["status"]["conflict"] is True
+
+
 def test_bridge_logs_copy_and_export(tmp_path: Path) -> None:
     copied: list[str] = []
     bridge = _make_bridge(tmp_path, clipboard_writer=copied.append)

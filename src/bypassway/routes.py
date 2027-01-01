@@ -108,6 +108,82 @@ class RouteManager:
                         ips.add(ip)
             return ips
 
+    def conflicted_domains(self) -> list[str]:
+        with self._lock:
+            return sorted(domain for domain, status in self._site_statuses.items() if status.get("conflict"))
+
+    def resolve_conflicts(self, domains: Iterable[str]) -> dict[str, object]:
+        """Delete competing /32 host routes for the given sites' IPs.
+
+        A competing route is any /32 for these IPs that does not point to the
+        current physical interface and gateway. The caller re-syncs afterwards
+        so BypassWay can add its own direct routes.
+        """
+        targets = {domain for domain in domains if domain}
+        if not targets:
+            return {"removed": 0, "failed": 0, "permission_denied": False, "domains": []}
+        with self._sync_lock:
+            snap = self.refresh_snapshot()
+            with self._lock:
+                if self._closed:
+                    return {"removed": 0, "failed": 0, "permission_denied": False, "domains": []}
+                if snap.gateway is None or snap.interface_index is None:
+                    return {
+                        "removed": 0,
+                        "failed": 0,
+                        "permission_denied": False,
+                        "domains": sorted(targets),
+                        "error": snap.error or "Физический шлюз не найден",
+                    }
+                now = self._clock()
+                ips: set[str] = set()
+                for domain in targets:
+                    ips.update(self._combined_domain_ips_locked(domain, now))
+                    status_ips = self._site_statuses.get(domain, {}).get("ips") or ()
+                    ips.update(str(ip) for ip in status_ips)
+
+            removed = 0
+            failed = 0
+            permission_denied = False
+            removed_routes: list[tuple[str, int, str]] = []
+            for route in snap.routes:
+                if not route.prefix.endswith("/32") or route.next_hop == "0.0.0.0":
+                    continue
+                ip = route.prefix[:-3]
+                if ip not in ips:
+                    continue
+                if route.interface_index == snap.interface_index and route.next_hop == snap.gateway:
+                    continue
+                try:
+                    self._backend.delete_host_route(
+                        route.interface_luid,
+                        route.interface_index,
+                        ip,
+                        route.next_hop,
+                        route.metric,
+                    )
+                except PermissionError:
+                    permission_denied = True
+                    failed += 1
+                    continue
+                except OSError:
+                    failed += 1
+                    continue
+                removed += 1
+                removed_routes.append((ip, route.interface_index, route.next_hop))
+
+        with self._lock:
+            for ip, iface_index, next_hop in removed_routes:
+                owner = self._owned_routes.get(ip)
+                if owner is not None and (owner[1] != iface_index or owner[2] != next_hop):
+                    self._owned_routes.pop(ip, None)
+        return {
+            "removed": removed,
+            "failed": failed,
+            "permission_denied": permission_denied,
+            "domains": sorted(targets),
+        }
+
     @staticmethod
     def _effective_ttl(raw_ttl: int | None, max_interval_sec: int) -> float:
         if raw_ttl is None:
@@ -726,7 +802,12 @@ class RouteManager:
             return {"state": "error", "text": f"{ok_count}/{total} IPv4 · ошибка маршрута", "ips": ips}
         if conflict_count and ok_count < total:
             self._log_once(f"route:{domain}", "warn", f"{domain}: конкурирующий маршрут для {conflict_count} IP")
-            return {"state": "warn", "text": f"{ok_count}/{total} IPv4 · конфликт маршрута", "ips": ips}
+            return {
+                "state": "warn",
+                "text": f"{ok_count}/{total} IPv4 · конфликт маршрута",
+                "ips": ips,
+                "conflict": True,
+            }
         self._logged_issues.pop(f"route:{domain}", None)
         return {"state": "active", "text": f"{total} IPv4 · активен", "ips": ips}
 

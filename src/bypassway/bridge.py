@@ -312,6 +312,77 @@ class Bridge:
 
         return self._handle(action)
 
+    def resolve_route_conflicts(self, domain: str = "") -> dict[str, Any]:
+        def action() -> dict[str, Any]:
+            if not isinstance(domain, str):
+                raise ValueError("Некорректный домен")
+            if domain:
+                normalized = normalize_domain(domain)
+                site = next(
+                    (item for item in self._store.snapshot()["sites"] if item["domain"] == normalized),
+                    None,
+                )
+                if site is None:
+                    raise ValueError("Сайт не найден в списке")
+                if not site.get("enabled") or site.get("route") != "direct":
+                    raise ValueError("Сайт не направлен напрямую — исправлять нечего")
+                conflict = bool((self._routes.site_statuses().get(normalized) or {}).get("conflict"))
+                if not conflict:
+                    # Re-check after syncing in case the conflict appeared after the last sync.
+                    self._sync_sites_now(force_resolve=False)
+                    conflict = bool((self._routes.site_statuses().get(normalized) or {}).get("conflict"))
+                targets = [normalized] if conflict else []
+            else:
+                targets = self._routes.conflicted_domains()
+            if not targets:
+                return {
+                    "state": self._state_payload(),
+                    "removed": 0,
+                    "failed": 0,
+                    "remaining": 0,
+                    "message": "Конфликтов маршрутов нет",
+                }
+
+            result = self._routes.resolve_conflicts(targets)
+            if result.get("error"):
+                raise OSError(str(result["error"]))
+            permission_denied = bool(result.get("permission_denied"))
+            removed = int(result.get("removed") or 0)
+            failed = int(result.get("failed") or 0)
+            if permission_denied and not removed:
+                raise PermissionError("Требуются права администратора для удаления конфликтующих маршрутов")
+            # Always resync after partial deletions so the state we return reflects reality.
+            self._sync_sites_now(force_resolve=False)
+
+            statuses = self._routes.site_statuses()
+            still = [target for target in targets if (statuses.get(target) or {}).get("conflict")]
+            if permission_denied:
+                message = (
+                    f"Удалено маршрутов: {removed}, не удалось удалить: {failed}"
+                    " — нужны права администратора."
+                )
+            elif still:
+                message = (
+                    f"Удалено маршрутов: {removed}, но конфликт остался у {len(still)}"
+                    " — маршруты, скорее всего, пересоздаёт VPN или другое приложение."
+                )
+            elif removed:
+                message = f"Конфликты исправлены: удалено маршрутов {removed}"
+                if failed:
+                    message += f" (не удалось удалить: {failed})"
+            else:
+                message = "Прямые маршруты обновлены"
+            self._store.append_log("action", f"Маршруты: {message}")
+            return {
+                "state": self._state_payload(),
+                "removed": removed,
+                "failed": failed,
+                "remaining": len(still),
+                "message": message,
+            }
+
+        return self._handle(action, notify=True)
+
     def complete_onboarding(self) -> dict[str, Any]:
         def action() -> dict[str, Any]:
             self._store.set_onboarding_completed()

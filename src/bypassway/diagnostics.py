@@ -257,7 +257,7 @@ def diagnose_domain(
     if sys_v6 and not snap.local_ip6:
         warnings.append("Домен имеет IPv6 (AAAA), но на физическом адаптере нет IPv6 — возможна утечка через VPN по IPv6.")
     if any(c["kind"] == "competing" for c in conflicts):
-        warnings.append("Обнаружен конкурирующий /32 маршрут через другой интерфейс.")
+        warnings.append("Обнаружен конкурирующий /32 маршрут через другой шлюз или интерфейс.")
     if any(c["kind"] == "external_direct" for c in conflicts):
         warnings.append("Часть IP уже маршрутизируется напрямую сторонним правилом (не BypassWay).")
     if any(conn["path"] == "vpn" for conn in active_conns):

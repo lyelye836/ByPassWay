@@ -295,14 +295,15 @@ function sitesListMarkup() {
           ? `st-${st.state}`
           : "";
       const ipsTitle = Array.isArray(st.ips) && st.ips.length ? st.ips.join(", ") : "";
-      const linked = Array.isArray(s.linked_domains) ? s.linked_domains : [];
-      const pills =
-        (s.include_subdomains !== false ? '<span class="meta-pill" title="Включая поддомены">*.домен</span>' : "") +
-        (linked.length ? `<span class="meta-pill" title="${esc(linked.join(", "))}">+${linked.length} связ.</span>` : "");
-      const sub = st.text ? `<small class="${statusClass}" title="${esc(ipsTitle)}">${esc(st.text)}</small>` : "";
+      const conflict = st.state === "warn" && Boolean(st.conflict);
+      const sub = st.text
+        ? conflict
+          ? `<button class="nm-fix st-warn" type="button" data-site-diag="${esc(s.domain)}" title="Конфликт маршрута. Нажмите, чтобы посмотреть и исправить">${esc(st.text)} · исправить</button>`
+          : `<small class="${statusClass}" title="${esc(ipsTitle)}">${esc(st.text)}</small>`
+        : "";
       return (
         `<div class="row ${s.enabled ? "" : "off"}">` +
-        `<div class="nm"><b>${esc(s.domain)}${pills}</b>${sub}</div>` +
+        `<div class="nm"><b>${esc(s.domain)}</b>${sub}</div>` +
         routeBtn(s.route, `data-site-route="${esc(s.domain)}"`) +
         sw(s.enabled, `data-site-toggle="${esc(s.domain)}"`, `${s.enabled ? "Отключить" : "Включить"} ${s.domain}`) +
         `<button class="ib diag" type="button" data-site-diag="${esc(s.domain)}" title="Диагностика и связанные домены">${ic("diag")}</button>` +
@@ -351,11 +352,30 @@ function renderListOnly() {
   else if (ui.tab === "apps") list.innerHTML = appsListMarkup();
 }
 
+function conflictedSiteCount() {
+  return (ui.state.sites || []).filter(
+    (s) => s.enabled && s.route === "direct" && s.status && s.status.conflict
+  ).length;
+}
+
+function sitesConflictBannerMarkup() {
+  const count = conflictedSiteCount();
+  if (!count) return "";
+  return (
+    `<div class="pause-banner warn" role="status">` +
+    `<div class="pause-banner-info"><span class="dot"></span><span>Конфликты маршрутов: ${count}. ` +
+    `Другой /32-маршрут (старый шлюз или VPN) мешает прямым IP сайтов.</span></div>` +
+    `<div class="pause-banner-acts">` +
+    `<button class="btn pri sm" type="button" data-act="fixAllConflicts">Исправить все</button></div></div>`
+  );
+}
+
 function renderSitesView() {
   return (
     `<div class="head"><h1>Сайты</h1>` +
     `<button class="btn" type="button" data-act="rec">Рекомендуемые</button>` +
     `<button class="btn pri" type="button" data-act="addSite">${ic("plus")}Добавить сайт</button></div>` +
+    sitesConflictBannerMarkup() +
     `<div class="search">${ic("search")}<input id="q" class="field" placeholder="Поиск" value="${esc(ui.query)}"></div>` +
     `<div class="list" id="list">${sitesListMarkup()}</div>`
   );
@@ -514,7 +534,7 @@ function openModal(title, subtitle, body, actions, { wide = false, rec = false, 
   }
   if (!dlg.open) dlg.showModal();
   const field = dlg.querySelector(".field");
-  if (field) field.focus();
+  if (field) field.focus({ preventScroll: true });
 }
 
 function closeModal({ immediate = false } = {}) {
@@ -1024,9 +1044,40 @@ const ACTIONS = {
           `</div></div>`
         : "";
 
+      const conflicts = Array.isArray(r.conflicts) ? r.conflicts : [];
+      const blockingConflicts = conflicts.filter((c) => c.kind === "competing");
+      const conflictKind = {
+        competing: "Другой шлюз или интерфейс",
+        external_direct: "Сторонний прямой маршрут",
+      };
+      const canFixConflicts = Boolean(
+        siteCfg && siteCfg.enabled && siteCfg.route === "direct" && blockingConflicts.length
+      );
+      const conflictsHtml = conflicts.length
+        ? `<div class="diag-sec"><h4>Конфликты маршрутов (${conflicts.length})</h4>` +
+          conflicts
+            .map(
+              (c) =>
+                `<div class="diag-card"><div class="diag-row"><b>${esc(c.prefix)}</b>` +
+                `<span class="diag-tag vpn">${esc(conflictKind[c.kind] || "Конфликт")}</span></div>` +
+                `<div>Интерфейс: ${esc(c.interface)} · Шлюз: ${esc(c.gateway)} · Метрика: ${esc(c.metric)}</div></div>`
+            )
+            .join("") +
+          `<div class="diag-card">` +
+          (blockingConflicts.length
+            ? `<div>Эти IP уже заняты /32-маршрутом через другой шлюз или интерфейс, поэтому BypassWay не может создать свой прямой маршрут.</div>` +
+              (canFixConflicts
+                ? `<div class="diag-row"><span style="color:var(--tx2)">Исправление удалит занятые /32 и создаст прямые через текущий шлюз. Если маршруты создаёт VPN-клиент, он может вернуть их при переподключении.</span>` +
+                  `<button class="btn pri sm" type="button" data-act="fixConflicts">Исправить</button></div>`
+                : `<div style="color:var(--tx2)">Включите сайт с маршрутом «Напрямую», чтобы исправить конфликт.</div>`)
+            : `<div style="color:var(--tx2)">Маршруты уже идут напрямую через текущий шлюз (стороннее правило). Исправление не требуется.</div>`) +
+          `</div></div>`
+        : "";
+
       const body =
         `<div class="diag-banner"><span class="dot" style="background:${verdictColor}"></span><span>${esc(r.verdict.text)}</span></div>` +
         warnsHtml +
+        conflictsHtml +
         siteRulesHtml +
         `<div class="diag-sec"><h4>DNS (IPv4 / IPv6)</h4><div class="diag-card">` +
         `<div>Системный IPv4: ${esc(sys4)}</div>` +
@@ -1054,6 +1105,54 @@ const ACTIONS = {
   async refreshDiag() {
     if (ui.diagDomain) {
       await ACTIONS.diagnoseSite(ui.diagDomain);
+    }
+  },
+
+  fixConflicts() {
+    if (!ui.diagDomain) return;
+    const domain = ui.diagDomain;
+    openModal(
+      "Исправить конфликты маршрутов?",
+      "",
+      `<p>BypassWay удалит конфликтующие /32-маршруты для IP сайта <b>${esc(domain)}</b> и создаст прямые через текущий шлюз.</p>` +
+        `<p style="color:var(--tx2)">Если эти маршруты создаёт VPN-клиент или другое приложение, оно может вернуть их при переподключении.</p>`,
+      CANCEL_BTN + '<button class="btn pri" type="button" data-act="doFixConflicts">Удалить и исправить</button>'
+    );
+  },
+
+  async doFixConflicts() {
+    if (!ui.diagDomain) return;
+    const domain = ui.diagDomain;
+    try {
+      const res = await callApi("resolve_route_conflicts", domain);
+      render();
+      toast(res.message || "Конфликты исправлены");
+      await ACTIONS.diagnoseSite(domain);
+    } catch (e) {
+      toast(e.message);
+    }
+  },
+
+  fixAllConflicts() {
+    const count = conflictedSiteCount();
+    if (!count) return;
+    openModal(
+      "Исправить конфликты маршрутов?",
+      "",
+      `<p>BypassWay удалит конфликтующие /32-маршруты для IP сайтов с конфликтами (${count}) и создаст прямые через текущий шлюз.</p>` +
+        `<p style="color:var(--tx2)">Если эти маршруты создаёт VPN-клиент или другое приложение, оно может вернуть их при переподключении.</p>`,
+      CANCEL_BTN + '<button class="btn pri" type="button" data-act="doFixAllConflicts">Удалить и исправить</button>'
+    );
+  },
+
+  async doFixAllConflicts() {
+    try {
+      const res = await callApi("resolve_route_conflicts", "");
+      closeModal();
+      render();
+      toast(res.message || "Конфликты исправлены");
+    } catch (e) {
+      toast(e.message);
     }
   },
 

@@ -136,6 +136,100 @@ def test_route_manager_preserves_existing_direct_and_detects_conflicts(tmp_path:
     assert backend.deleted == []
 
 
+def test_route_manager_keeps_metric_55_route_as_conflict_until_explicit_resolve(tmp_path: Path) -> None:
+    # A route that looks like ours (same interface and metric) but points to an old
+    # gateway is NOT auto-deleted during sync: sync must not touch routes it cannot
+    # prove it owns. The user resolves it explicitly from the UI.
+    stale = RouteEntry(8, 800, "6.6.6.6/32", "192.168.0.1", metric=BYPASSWAY_METRIC)
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot((stale,)))
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda _: ["6.6.6.6"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["stale.example"], "direct", auto_link_companions=False)
+
+    manager.sync_sites(store.snapshot()["sites"])
+
+    assert backend.deleted == []
+    assert backend.added == []
+    status = manager.site_statuses()["stale.example"]
+    assert status["state"] == "warn"
+    assert status["conflict"] is True
+
+    result = manager.resolve_conflicts(["stale.example"])
+
+    assert result["removed"] == 1
+    assert backend.deleted == [(800, 8, "6.6.6.6", "192.168.0.1", BYPASSWAY_METRIC)]
+    manager.sync_sites(store.snapshot()["sites"])
+    assert backend.added == [(800, 8, "6.6.6.6", "192.168.1.1", BYPASSWAY_METRIC)]
+    status = manager.site_statuses()["stale.example"]
+    assert status["state"] == "active"
+    assert not status.get("conflict")
+
+
+def test_route_manager_resolve_conflicts_removes_only_competing_routes(tmp_path: Path) -> None:
+    preexisting = (
+        RouteEntry(11, 1100, "4.4.4.4/32", "10.0.0.1", metric=0),
+        RouteEntry(8, 800, "4.4.4.4/32", "192.168.0.1", metric=42),
+        RouteEntry(8, 800, "5.5.5.5/32", "192.168.1.1", metric=42),
+        RouteEntry(11, 1100, "7.7.7.7/32", "10.0.0.1", metric=0),
+    )
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot(preexisting))
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda _: ["4.4.4.4"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["conflict.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+    status = manager.site_statuses()["conflict.example"]
+    assert status["conflict"] is True
+    assert manager.conflicted_domains() == ["conflict.example"]
+
+    result = manager.resolve_conflicts(["conflict.example"])
+
+    assert result["removed"] == 2
+    assert result["permission_denied"] is False
+    assert {(row[2], row[3]) for row in backend.deleted} == {
+        ("4.4.4.4", "10.0.0.1"),
+        ("4.4.4.4", "192.168.0.1"),
+    }
+
+    manager.sync_sites(store.snapshot()["sites"])
+    assert ("4.4.4.4", "192.168.1.1") in {(row[2], row[3]) for row in backend.added}
+    status = manager.site_statuses()["conflict.example"]
+    assert status["state"] == "active"
+    assert not status.get("conflict")
+
+
+def test_route_manager_resolve_conflicts_reports_permission_denied(tmp_path: Path) -> None:
+    preexisting = (RouteEntry(11, 1100, "4.4.4.4/32", "10.0.0.1", metric=0),)
+    store = ConfigStore(data_dir=tmp_path)
+    backend = FakeRouteBackend(_base_snapshot(preexisting), deny_writes=True)
+    manager = RouteManager(
+        store,
+        backend=backend,
+        resolver=lambda _: ["4.4.4.4"],
+        conn_provider=lambda kind="tcp": [],
+        tcp_resetter=lambda *args: False,
+    )
+    store.add_sites(["conflict.example"], "direct", auto_link_companions=False)
+    manager.sync_sites(store.snapshot()["sites"])
+
+    result = manager.resolve_conflicts(["conflict.example"])
+
+    assert result["removed"] == 0
+    assert result["permission_denied"] is True
+    assert backend.deleted == []
+
+
 def test_route_manager_reports_non_admin_without_log_spam(tmp_path: Path) -> None:
     store = ConfigStore(data_dir=tmp_path)
     backend = FakeRouteBackend(_base_snapshot(), deny_writes=True)
