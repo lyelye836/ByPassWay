@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.5.6"
+  #define MyAppVersion "0.1.5.7"
 #endif
 #ifndef MyAppExeName
   #define MyAppExeName "BypassWay"

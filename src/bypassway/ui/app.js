@@ -39,7 +39,7 @@ const ui = {
   diagDomain: "",
   _chipShown: false,
   state: {
-    version: "0.1.5.6",
+    version: "0.1.5.7",
     theme: "dark",
     paused: false,
     onboarding_completed: true,
@@ -450,10 +450,10 @@ function renderSettingsView() {
               : upd.state === "installing"
                 ? "Установка обновления…"
                 : upd.state === "up_to_date"
-                  ? `Актуальная версия (${s.version || "0.1.5.6"})`
+                  ? `Актуальная версия (${s.version || "0.1.5.7"})`
                   : upd.state === "error"
                     ? `Ошибка: ${upd.error || "не удалось проверить"}`
-                    : `Текущая версия: ${s.version || "0.1.5.6"}`;
+                    : `Текущая версия: ${s.version || "0.1.5.7"}`;
       const actionBtn =
         upd.state === "available"
           ? `<button class="btn pri sm" type="button" data-act="installUpdate">${upd.can_auto_install ? `Обновить до v${esc(upd.latest_version)}` : "Открыть релиз"}</button>`
@@ -487,7 +487,7 @@ function renderSettingsView() {
     `<div class="sec"><details><summary>О программе</summary>` +
     [
       ["Программа", "BypassWay"],
-      ["Версия", s.version || "0.1.5.6"],
+      ["Версия", s.version || "0.1.5.7"],
       ["Разработчик", "lyelye836"],
       ["Лицензия", "MIT"],
     ]

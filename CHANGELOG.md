@@ -2,6 +2,11 @@
 
 ## Русский
 
+### 0.1.5.7 — 2027-01-01
+
+- Исправлено автообновление из программы: helper-скрипт PowerShell запускался с флагом `DETACHED_PROCESS`, из-за чего PowerShell завершался сразу, не выполнив скрипт — обновление скачивалось и проверялось, но установщик не запускался и версия не менялась. Флаг убран для helper'ов установленной, portable и single-file сборок (используются `CREATE_NO_WINDOW` и `CREATE_BREAKAWAY_FROM_JOB`).
+- Добавлен регресс-тест на флаги запуска helper'ов обновления.
+
 ### 0.1.5.6 — 2027-01-01
 
 - В списке сайтов убраны плашки «*.домен» и «+N связ.» — поддомены и связанные домены по-прежнему настраиваются в «Диагностике».
@@ -98,6 +103,11 @@
 ---
 
 ## English
+
+### 0.1.5.7 — 2027-01-01
+
+- Fixed in-app auto-update: the PowerShell helper was launched with `DETACHED_PROCESS`, which made PowerShell exit immediately without running the script — the update was downloaded and verified, but Setup never started and the version did not change. The flag is removed for installed, portable, and single-file helpers (`CREATE_NO_WINDOW` + `CREATE_BREAKAWAY_FROM_JOB` are used instead).
+- Added a regression test for the update helper launch flags.
 
 ### 0.1.5.6 — 2027-01-01
 
